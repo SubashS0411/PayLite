@@ -186,3 +186,30 @@ test('T12: merchant isolation prevents reading or closing another merchant payme
   assert.equal(engine.getPaymentDetail(other.merchant.id, 'pay_9f82a1c4e710'), null);
   assert.equal(engine.closeReviewCase(other.merchant.id, 'pay_6e52f1b9d203', 'Attempt', 'Hacker'), null);
 });
+
+test('checkout theme settings validate hex, persist per merchant, and isolate checkout links', () => {
+  const engine = new PayLiteEngine({ skipDisk: true });
+  assert.equal(engine.getCheckoutTheme(DEMO_MERCHANT_ID).accentColor, '#3D52A0');
+
+  const invalid = engine.updateCheckoutTheme(DEMO_MERCHANT_ID, 'not-a-color');
+  assert.equal(invalid.ok, false);
+
+  const updated = engine.updateCheckoutTheme(DEMO_MERCHANT_ID, '#0f766e');
+  assert.equal(updated.ok, true);
+  if (!updated.ok) return;
+  assert.equal(updated.theme.accentColor, '#0F766E');
+
+  const checkout = engine.getCheckoutView('lnk_84c1a9f2');
+  assert.ok(checkout);
+  assert.equal(checkout.accentColor, '#0F766E');
+
+  const other = engine.createMerchant({
+    businessName: 'Chai Corner',
+    email: 'chai@corner.in',
+    password: 'password123',
+  });
+  assert.equal(other.ok, true);
+  if (!other.ok) return;
+  assert.equal(engine.getCheckoutTheme(other.merchant.id).accentColor, '#3D52A0');
+});
+

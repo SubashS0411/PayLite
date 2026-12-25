@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Check,
   CheckCircle2,
   Clock,
+  Download,
   Flag,
   Plus,
   RefreshCw,
@@ -13,6 +15,7 @@ import { api } from '../api/client';
 import type { OverviewMetrics } from '../core/types';
 import { formatINR } from '../core/money';
 import { PaymentStatusBadge } from '../components/StatusBadge';
+import { DailyTrendChart } from '../components/DailyTrendChart';
 
 export function OverviewView({
   onNavigate,
@@ -24,6 +27,24 @@ export function OverviewView({
   const [data, setData] = useState<OverviewMetrics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportedOk, setExportedOk] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    setExportError(null);
+    setExportedOk(false);
+    try {
+      await api.exportReconciliationCsv();
+      setExportedOk(true);
+      window.setTimeout(() => setExportedOk(false), 3200);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Could not export CSV.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -94,15 +115,35 @@ export function OverviewView({
             Live snapshot of idempotent collections, pending checks, and open contradictions.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('/links')}
-          className="paylite-btn-primary inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          Create payment link
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleExportCsv()}
+            disabled={exporting}
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-[#C9D3EC] bg-white px-4 py-2.5 text-sm font-semibold text-[#2F428A] shadow-xs hover:bg-[#F3F5FC] hover:border-[#7091E6] transition-colors disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+          >
+            {exportedOk ? (
+              <Check className="h-4 w-4 text-[#15803D]" />
+            ) : (
+              <Download className="h-4 w-4 text-[#3D52A0]" />
+            )}
+            {exporting ? 'Exporting…' : exportedOk ? 'CSV downloaded' : 'Export CSV'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/links')}
+            className="paylite-btn-primary inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            Create payment link
+          </button>
+        </div>
       </div>
+      {exportError && (
+        <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-2 text-xs text-[#B91C1C]" role="alert">
+          {exportError}
+        </div>
+      )}
 
       {/* Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -158,6 +199,9 @@ export function OverviewView({
           </div>
         </div>
       </div>
+
+      {/* Daily Transaction Volume & Success Rate Line Chart */}
+      <DailyTrendChart data={data.dailyTrend} />
 
       {/* Chart + Needs Attention Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">

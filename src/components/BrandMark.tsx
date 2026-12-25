@@ -1,3 +1,10 @@
+import { useId } from 'react';
+import {
+  DEFAULT_CHECKOUT_ACCENT,
+  getAccessibleButtonPalette,
+  shiftHexLuminance,
+} from '../core/theme';
+
 export function PayLiteLogo({ size = 'md' }: { size?: 'sm' | 'md' }) {
   const box = size === 'sm' ? 'h-7 w-7 rounded-lg text-sm' : 'h-8 w-8 rounded-lg text-base';
   return (
@@ -20,38 +27,49 @@ export function PayLiteLogo({ size = 'md' }: { size?: 'sm' | 'md' }) {
 
 /**
  * Metallic architectural shield medallion for the hosted checkout screen,
- * crafted strictly in PayLite's #3D52A0 / #7091E6 / #ADBBDA / #EDE8F5 palette.
+ * adapting dynamically to the merchant's selected accent color.
  */
-export function ShieldMedallion() {
+export function ShieldMedallion({ accentColor }: { accentColor?: string }) {
+  const rawId = useId();
+  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const shieldGradId = `plShield-${safeId}`;
+  const rimGradId = `plShieldRim-${safeId}`;
+
+  const palette = getAccessibleButtonPalette(accentColor || DEFAULT_CHECKOUT_ACCENT);
+  const shieldHighlight = shiftHexLuminance(palette.base, 0.28);
+  const haloBorder = shiftHexLuminance(palette.base, 0.56);
+  const rimTint = shiftHexLuminance(palette.base, 0.34);
+
   return (
     <div
-      className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-[#CBD5EC] shadow-md"
+      className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border shadow-md transition-colors duration-200"
       style={{
-        background: 'linear-gradient(160deg, #F5F7FE 0%, #DCE2F5 55%, #B9C7E8 100%)',
+        borderColor: haloBorder,
+        background: `linear-gradient(160deg, #F8FAFC 0%, ${palette.tintSoft} 55%, ${palette.tintMid} 100%)`,
       }}
       aria-hidden="true"
     >
       <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
         <defs>
-          <linearGradient id="plShield" x1="6" y1="4" x2="30" y2="32" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#8AA5EE" />
-            <stop offset="50%" stopColor="#3D52A0" />
-            <stop offset="100%" stopColor="#2B3B78" />
+          <linearGradient id={shieldGradId} x1="6" y1="4" x2="30" y2="32" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor={shieldHighlight} />
+            <stop offset="50%" stopColor={palette.base} />
+            <stop offset="100%" stopColor={palette.border} />
           </linearGradient>
-          <linearGradient id="plShieldRim" x1="8" y1="4" x2="28" y2="30" gradientUnits="userSpaceOnUse">
+          <linearGradient id={rimGradId} x1="8" y1="4" x2="28" y2="30" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.9" />
-            <stop offset="100%" stopColor="#7091E6" stopOpacity="0.35" />
+            <stop offset="100%" stopColor={rimTint} stopOpacity="0.35" />
           </linearGradient>
         </defs>
         <path
           d="M18 4L6 8.8V17.4C6 24.4 11.1 30.8 18 32.5C24.9 30.8 30 24.4 30 17.4V8.8L18 4Z"
-          fill="url(#plShield)"
-          stroke="url(#plShieldRim)"
+          fill={`url(#${shieldGradId})`}
+          stroke={`url(#${rimGradId})`}
           strokeWidth="1.2"
         />
         <path
           d="M13.5 18.2L16.7 21.4L23 14.8"
-          stroke="#FFFFFF"
+          stroke={palette.textColor}
           strokeWidth="2.4"
           strokeLinecap="round"
           strokeLinejoin="round"

@@ -3,10 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { computeRetrySchedule, decide, transition } from '../src/core/stateMachine.ts';
 import { validateAmountPaise } from '../src/core/money.ts';
+import type { ReconciliationRow } from '../src/core/csv.ts';
 import { isValidEmail, isValidOrderId, isValidPayerVpa } from '../src/core/validation.ts';
+import { DEFAULT_CHECKOUT_ACCENT, normalizeHexColor } from '../src/core/theme.ts';
+import { computeDailyTrends } from '../src/core/analytics.ts';
 import type {
   ApiKeySummary,
   BankOutcome,
+  CheckoutThemeSettings,
   CheckoutView,
   HourlyBucket,
   Merchant,
@@ -31,6 +35,7 @@ import { MockBankService, signWebhookBody } from './bank.ts';
 interface StoredMerchant extends Merchant {
   passwordHash: string;
   userName: string;
+  checkoutAccentColor?: string;
 }
 
 interface StoredApiKey {
@@ -195,6 +200,10 @@ export class PayLiteEngine {
     });
 
     if (!options?.skipDisk && this.loadFromDisk()) {
+      if (this.merchants.has(DEMO_MERCHANT_ID) && !this.payments.has('pay_hist_d6_1')) {
+        this.seedHistoricalDemoPayments(Date.now());
+        this.schedulePersist();
+      }
       this.ensureInternalProofKey();
     } else {
       this.seedDemoData();
@@ -887,6 +896,128 @@ export class PayLiteEngine {
       this.paymentLinks.set(l.token, l);
       this.linkOrderIndex.set(this.orderKey(l.merchantId, l.orderId), l.token);
     }
+
+    this.seedHistoricalDemoPayments(now);
+  }
+
+  private seedHistoricalDemoPayments(now: number): void {
+    const day = 24 * 60 * 60 * 1000;
+    const hr = 60 * 60 * 1000;
+    const historical: Array<{
+      id: string;
+      orderId: string;
+      amountPaise: number;
+      payerVpa: string;
+      note: string;
+      status: PaymentStatus;
+      offsetMs: number;
+    }> = [
+      // Day -6 (19 Dec)
+      { id: 'pay_hist_d6_1', orderId: 'ORD-1010', amountPaise: 780000, payerVpa: 'arjun@paylite', note: 'School library order', status: 'SUCCEEDED', offsetMs: 6 * day + 2 * hr },
+      { id: 'pay_hist_d6_2', orderId: 'ORD-1011', amountPaise: 420000, payerVpa: 'meera@paylite', note: 'Fiction hardcover bundle', status: 'SUCCEEDED', offsetMs: 6 * day + 5 * hr },
+      { id: 'pay_hist_d6_3', orderId: 'ORD-1012', amountPaise: 195000, payerVpa: 'decline@paylite', note: 'Art monograph', status: 'FAILED', offsetMs: 6 * day + 7 * hr },
+      // Day -5 (20 Dec)
+      { id: 'pay_hist_d5_1', orderId: 'ORD-1013', amountPaise: 1120000, payerVpa: 'kavya@paylite', note: 'Collector edition set', status: 'SUCCEEDED', offsetMs: 5 * day + 1 * hr },
+      { id: 'pay_hist_d5_2', orderId: 'ORD-1014', amountPaise: 640000, payerVpa: 'success@paylite', note: 'Design reference pack', status: 'SUCCEEDED', offsetMs: 5 * day + 4 * hr },
+      { id: 'pay_hist_d5_3', orderId: 'ORD-1015', amountPaise: 290000, payerVpa: 'slow@paylite', note: 'Notebook subscription', status: 'SUCCEEDED', offsetMs: 5 * day + 6 * hr },
+      // Day -4 (21 Dec)
+      { id: 'pay_hist_d4_1', orderId: 'ORD-1016', amountPaise: 510000, payerVpa: 'rohan@paylite', note: 'Poetry anthology', status: 'SUCCEEDED', offsetMs: 4 * day + 2 * hr },
+      { id: 'pay_hist_d4_2', orderId: 'ORD-1017', amountPaise: 360000, payerVpa: 'decline@paylite', note: 'History volume II', status: 'FAILED', offsetMs: 4 * day + 5 * hr },
+      { id: 'pay_hist_d4_3', orderId: 'ORD-1018', amountPaise: 890000, payerVpa: 'repeat@paylite', note: 'Corporate gifting order', status: 'SUCCEEDED', offsetMs: 4 * day + 8 * hr },
+      // Day -3 (22 Dec)
+      { id: 'pay_hist_d3_1', orderId: 'ORD-1019', amountPaise: 1450000, payerVpa: 'success@paylite', note: 'University bookshop restock', status: 'SUCCEEDED', offsetMs: 3 * day + 1 * hr },
+      { id: 'pay_hist_d3_2', orderId: 'ORD-1020', amountPaise: 760000, payerVpa: 'lost@paylite', note: 'Illustrated classics', status: 'SUCCEEDED', offsetMs: 3 * day + 4 * hr },
+      { id: 'pay_hist_d3_3', orderId: 'ORD-1021', amountPaise: 480000, payerVpa: 'silent@paylite', note: 'Annual journal pack', status: 'SUCCEEDED', offsetMs: 3 * day + 7 * hr },
+      // Day -2 (23 Dec)
+      { id: 'pay_hist_d2_1', orderId: 'ORD-1022', amountPaise: 960000, payerVpa: 'meera@paylite', note: 'Architecture compendium', status: 'SUCCEEDED', offsetMs: 2 * day + 2 * hr },
+      { id: 'pay_hist_d2_2', orderId: 'ORD-1023', amountPaise: 1210000, payerVpa: 'arjun@paylite', note: 'Festival bundle order', status: 'SUCCEEDED', offsetMs: 2 * day + 5 * hr },
+      { id: 'pay_hist_d2_3', orderId: 'ORD-1024', amountPaise: 225000, payerVpa: 'decline@paylite', note: 'Stationery gift box', status: 'FAILED', offsetMs: 2 * day + 6 * hr },
+      { id: 'pay_hist_d2_4', orderId: 'ORD-1025', amountPaise: 540000, payerVpa: 'kavya@paylite', note: 'Paperback bestseller pack', status: 'SUCCEEDED', offsetMs: 2 * day + 8 * hr },
+    ];
+
+    for (const hp of historical) {
+      if (this.payments.has(hp.id)) continue;
+      const createdAt = new Date(now - hp.offsetMs).toISOString();
+      const payment: Payment = {
+        id: hp.id,
+        merchantId: DEMO_MERCHANT_ID,
+        idempotencyKey: `${hp.orderId}-attempt-1`,
+        requestHash: computeRequestHash({
+          amountPaise: hp.amountPaise,
+          currency: 'INR',
+          orderId: hp.orderId,
+          payerVpa: hp.payerVpa,
+        }),
+        orderId: hp.orderId,
+        amountPaise: hp.amountPaise,
+        currency: 'INR',
+        payerVpa: hp.payerVpa,
+        note: hp.note,
+        status: hp.status,
+        needsReview: false,
+        reviewReason: null,
+        checkCount: hp.payerVpa === 'silent@paylite' ? 1 : 0,
+        nextCheckAt: null,
+        webhookCount: hp.status === 'SUCCEEDED' ? 1 : 0,
+        verifiedWebhookCount: hp.status === 'SUCCEEDED' ? 1 : 0,
+        debitRef: `bnk_${hp.id.slice(4)}`,
+        createdAt,
+        updatedAt: new Date(now - hp.offsetMs + 4000).toISOString(),
+      };
+      this.payments.set(payment.id, payment);
+      this.idempotencyIndex.set(this.idemKey(DEMO_MERCHANT_ID, payment.idempotencyKey), payment.id);
+      if (payment.status !== 'FAILED') {
+        this.liveOrderIndex.set(this.orderKey(DEMO_MERCHANT_ID, payment.orderId), payment.id);
+      }
+      if (payment.debitRef) {
+        this.bank.debits.set(payment.id, {
+          reference: payment.id,
+          amountPaise: payment.amountPaise,
+          payerVpa: payment.payerVpa,
+          outcome: payment.status === 'FAILED' ? 'DECLINED' : 'APPROVED',
+          debitRef: payment.debitRef,
+          createdAt,
+        });
+      }
+      this.history.push(
+        {
+          id: `hst_${hp.id}_0`,
+          paymentId: payment.id,
+          fromStatus: null,
+          toStatus: 'CREATED',
+          event: 'CREATED',
+          source: 'api',
+          title: 'Created',
+          detail: `Payment row committed with idempotency key ${hp.orderId}-attempt-1.`,
+          at: createdAt,
+        },
+        {
+          id: `hst_${hp.id}_1`,
+          paymentId: payment.id,
+          fromStatus: 'CREATED',
+          toStatus: 'PENDING',
+          event: 'SENT_TO_BANK',
+          source: 'api',
+          title: 'Pending, sent to bank',
+          detail: `Committed Pending before calling bank with reference ${hp.id}.`,
+          at: new Date(now - hp.offsetMs + 40).toISOString(),
+        },
+        {
+          id: `hst_${hp.id}_2`,
+          paymentId: payment.id,
+          fromStatus: 'PENDING',
+          toStatus: hp.status,
+          event: hp.status === 'SUCCEEDED' ? 'BANK_APPROVED' : 'BANK_DECLINED',
+          source: 'bank_response',
+          title: hp.status === 'SUCCEEDED' ? 'Succeeded' : 'Failed',
+          detail:
+            hp.status === 'SUCCEEDED'
+              ? 'Conditional update applied; 1 bank debit confirmed.'
+              : 'Bank explicitly declined payment.',
+          at: new Date(now - hp.offsetMs + 320).toISOString(),
+        },
+      );
+    }
   }
 
   // ---------------- Auth & Merchants ----------------
@@ -896,6 +1027,35 @@ export class PayLiteEngine {
 
   getDemoMerchant(): StoredMerchant {
     return this.merchants.get(DEMO_MERCHANT_ID)!;
+  }
+
+  getCheckoutTheme(merchantId: string): CheckoutThemeSettings {
+    const merchant = this.merchants.get(merchantId);
+    const raw = merchant?.checkoutAccentColor;
+    if (raw) {
+      const normalized = normalizeHexColor(raw);
+      if (normalized.ok) {
+        return { accentColor: normalized.hex };
+      }
+    }
+    return { accentColor: DEFAULT_CHECKOUT_ACCENT };
+  }
+
+  updateCheckoutTheme(
+    merchantId: string,
+    accentColor: string,
+  ): { ok: true; theme: CheckoutThemeSettings } | { ok: false; status: number; error: string } {
+    const merchant = this.merchants.get(merchantId);
+    if (!merchant) {
+      return { ok: false, status: 404, error: 'Merchant not found.' };
+    }
+    const normalized = normalizeHexColor(accentColor);
+    if (!normalized.ok) {
+      return { ok: false, status: 400, error: normalized.error };
+    }
+    merchant.checkoutAccentColor = normalized.hex;
+    this.schedulePersist();
+    return { ok: true, theme: { accentColor: normalized.hex } };
   }
 
   authenticateMerchant(email: string, password: string): StoredMerchant | null {
@@ -1734,6 +1894,41 @@ export class PayLiteEngine {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  getReconciliationRows(
+    merchantId: string,
+    opts?: { status?: string; search?: string; range?: string },
+  ): ReconciliationRow[] {
+    const payments = this.listPayments(merchantId, opts);
+    const requestCounts = new Map<string, number>();
+    for (const entry of this.bank.requestLog) {
+      requestCounts.set(entry.reference, (requestCounts.get(entry.reference) ?? 0) + 1);
+    }
+    return payments.map((p) => {
+      const bankDebit = this.bank.debits.get(p.id);
+      const debitsCount = bankDebit && bankDebit.outcome === 'APPROVED' ? 1 : p.debitRef && p.status === 'SUCCEEDED' ? 1 : 0;
+      const loggedCalls = requestCounts.get(p.id) ?? 0;
+      return {
+        paymentId: p.id,
+        orderId: p.orderId,
+        idempotencyKey: p.idempotencyKey,
+        amountPaise: p.amountPaise,
+        currency: p.currency,
+        payerVpa: p.payerVpa,
+        status: p.status,
+        needsReview: p.needsReview,
+        reviewReason: p.reviewReason,
+        debitRef: p.debitRef,
+        bankRequests: loggedCalls > 0 ? loggedCalls : p.status === 'CREATED' ? 0 : 1,
+        debitsCount,
+        checkCount: p.checkCount,
+        webhookCount: p.webhookCount,
+        verifiedWebhookCount: p.verifiedWebhookCount,
+        createdAt: p.createdAt,
+        updatedAt: p.updatedAt,
+      };
+    });
+  }
+
   getPaymentDetail(merchantId: string, paymentId: string): PaymentDetailResponse | null {
     const payment = this.payments.get(paymentId);
     if (!payment || payment.merchantId !== merchantId) return null;
@@ -1809,6 +2004,7 @@ export class PayLiteEngine {
       needsReviewCount: needsReview.length,
       totalPayments: merchantPayments.length,
       hourly: buckets,
+      dailyTrend: computeDailyTrends(merchantPayments, 7, nowMs),
       recentPayments: merchantPayments.slice(0, 6),
       attentionCases,
     };
@@ -1985,6 +2181,7 @@ export class PayLiteEngine {
     return {
       token: link.token,
       merchantName: merchant?.name ?? 'PayLite Merchant',
+      accentColor: this.getCheckoutTheme(link.merchantId).accentColor,
       orderId: link.orderId,
       amountPaise: link.amountPaise,
       note: link.note,

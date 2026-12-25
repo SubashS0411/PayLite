@@ -1,5 +1,6 @@
 import type {
   ApiKeySummary,
+  CheckoutThemeSettings,
   CheckoutView,
   OverviewMetrics,
   Payment,
@@ -58,6 +59,32 @@ export const api = {
     const q = qs.toString();
     return request<{ payments: Payment[] }>(`/api/console/payments${q ? `?${q}` : ''}`);
   },
+  exportReconciliationCsv: async (params?: { status?: string; search?: string; range?: string }): Promise<string> => {
+    const qs = new URLSearchParams();
+    if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.range && params.range !== 'all') qs.set('range', params.range);
+    const q = qs.toString();
+    const res = await fetch(`/api/console/payments/export.csv${q ? `?${q}` : ''}`, {
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      throw new Error(`Could not export CSV (${res.status})`);
+    }
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="([^"]+)"/);
+    const filename = match ? match[1] : 'paylite-reconciliation.csv';
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    return filename;
+  },
   getPaymentDetail: (id: string) => request<PaymentDetailResponse>(`/api/console/payments/${encodeURIComponent(id)}`),
   checkPaymentStatus: (id: string) =>
     request<PaymentDetailResponse>(`/api/console/payments/${encodeURIComponent(id)}/check-status`, {
@@ -92,6 +119,13 @@ export const api = {
     request<{ key: ApiKeySummary }>(`/api/console/api-keys/${encodeURIComponent(keyId)}`, { method: 'DELETE' }),
 
   listWebhooks: () => request<{ webhooks: WebhookEventLog[] }>('/api/console/webhooks'),
+  getSettings: () =>
+    request<{ merchant: SessionInfo['merchant']; theme: CheckoutThemeSettings }>('/api/console/settings'),
+  updateCheckoutTheme: (accentColor: string) =>
+    request<{ theme: CheckoutThemeSettings }>('/api/console/settings/theme', {
+      method: 'PUT',
+      body: JSON.stringify({ accentColor }),
+    }),
   testBadWebhookSignature: () =>
     request<{ rejectedStatus: number; body: Record<string, unknown> }>('/api/demo/webhooks/bad-signature-test', {
       method: 'POST',

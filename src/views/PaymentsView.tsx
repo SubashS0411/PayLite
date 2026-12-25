@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Calendar, ChevronLeft, ChevronRight, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, Calendar, Check, ChevronLeft, ChevronRight, Download, RefreshCw, Search } from 'lucide-react';
 import { api } from '../api/client';
 import type { Payment } from '../core/types';
 import { formatINR } from '../core/money';
@@ -25,6 +25,28 @@ export function PaymentsView({ onSelectPayment }: { onSelectPayment: (id: string
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [range, setRange] = useState('all');
   const [page, setPage] = useState(1);
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    setExportError(null);
+    setExportMessage(null);
+    try {
+      const filename = await api.exportReconciliationCsv({
+        status: statusFilter,
+        search,
+        range,
+      });
+      setExportMessage(`Exported ${filename}`);
+      window.setTimeout(() => setExportMessage(null), 3500);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Could not export reconciliation CSV.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -59,10 +81,35 @@ export function PaymentsView({ onSelectPayment }: { onSelectPayment: (id: string
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-[28px] font-bold tracking-tight text-[#0F172A] leading-tight">
-          Payments
-        </h1>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[28px] font-bold tracking-tight text-[#0F172A] leading-tight">
+            Payments
+          </h1>
+          <p className="mt-1 text-sm text-[#475569]">
+            Inspect every payment, status transition, and idempotency key. Export filtered rows for reconciliation.
+          </p>
+        </div>
+        <div className="flex flex-col items-start sm:items-end gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleExportCsv()}
+            disabled={exporting}
+            className="inline-flex items-center gap-2 rounded-lg border border-[#C9D3EC] bg-white px-4 py-2.5 text-sm font-semibold text-[#2F428A] shadow-xs hover:bg-[#F3F5FC] hover:border-[#7091E6] transition-colors disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+          >
+            {exportMessage ? (
+              <Check className="h-4 w-4 text-[#15803D]" />
+            ) : (
+              <Download className="h-4 w-4 text-[#3D52A0]" />
+            )}
+            {exporting ? 'Exporting CSV…' : exportMessage ? 'CSV downloaded' : 'Export CSV'}
+          </button>
+          {exportError && (
+            <span className="text-xs text-[#B91C1C]" role="alert">
+              {exportError}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Search + Filter Chips + Range Picker */}

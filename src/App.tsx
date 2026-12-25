@@ -11,16 +11,20 @@ import { ReviewQueueView } from './views/ReviewQueueView';
 import { DevelopersView } from './views/DevelopersView';
 import { BankSimulatorView } from './views/BankSimulatorView';
 import { ProofLabView } from './views/ProofLabView';
+import { SettingsView } from './views/SettingsView';
 import { CheckoutView } from './views/CheckoutView';
+import { HomeView } from './views/HomeView';
 import { LoginView, OnboardingView, SignupView } from './views/AuthViews';
 
 interface ParsedRoute {
-  mode: 'console' | 'checkout' | 'login' | 'signup' | 'onboarding';
+  mode: 'home' | 'console' | 'checkout' | 'login' | 'signup' | 'onboarding';
   consoleRoute: ConsoleRoute;
   param?: string;
 }
 
 function parsePath(pathname: string): ParsedRoute {
+  if (pathname === '/' || pathname === '') return { mode: 'home', consoleRoute: 'overview' };
+  if (pathname === '/overview') return { mode: 'console', consoleRoute: 'overview' };
   if (pathname === '/login') return { mode: 'login', consoleRoute: 'overview' };
   if (pathname === '/signup') return { mode: 'signup', consoleRoute: 'overview' };
   if (pathname === '/onboarding') return { mode: 'onboarding', consoleRoute: 'overview' };
@@ -44,6 +48,7 @@ function parsePath(pathname: string): ParsedRoute {
   if (pathname === '/developers') return { mode: 'console', consoleRoute: 'developers' };
   if (pathname === '/simulator') return { mode: 'console', consoleRoute: 'simulator' };
   if (pathname === '/proof-lab') return { mode: 'console', consoleRoute: 'proof-lab' };
+  if (pathname === '/settings') return { mode: 'console', consoleRoute: 'settings' };
   return { mode: 'console', consoleRoute: 'overview' };
 }
 
@@ -85,6 +90,15 @@ export default function App() {
 
   const parsed = parsePath(pathname);
 
+  if (parsed.mode === 'home') {
+    return (
+      <HomeView
+        onNavigate={(href) => navigate(href)}
+        onOpenCheckout={(token) => navigate(`/checkout/${token}`)}
+      />
+    );
+  }
+
   if (parsed.mode === 'checkout' && parsed.param) {
     return (
       <CheckoutView
@@ -101,7 +115,7 @@ export default function App() {
     return (
       <LoginView
         onSuccess={() => {
-          void refreshSession().then(() => navigate('/'));
+          void refreshSession().then(() => navigate('/overview'));
         }}
         onGoSignup={() => navigate('/signup')}
       />
@@ -126,7 +140,7 @@ export default function App() {
         initialApiKey={pendingOnboardingKey}
         onOpenCheckout={(token) => navigate(`/checkout/${token}`)}
         onFinish={() => {
-          void refreshSession().then(() => navigate('/'));
+          void refreshSession().then(() => navigate('/overview'));
         }}
       />
     );
@@ -144,7 +158,7 @@ export default function App() {
     return (
       <LoginView
         onSuccess={() => {
-          void refreshSession().then(() => navigate('/'));
+          void refreshSession().then(() => navigate('/overview'));
         }}
         onGoSignup={() => navigate('/signup')}
       />
@@ -192,6 +206,12 @@ export default function App() {
       {parsed.consoleRoute === 'simulator' && <BankSimulatorView />}
       {parsed.consoleRoute === 'proof-lab' && (
         <ProofLabView onReviewUpdated={() => void refreshSession()} />
+      )}
+      {parsed.consoleRoute === 'settings' && (
+        <SettingsView
+          onOpenCheckout={(token) => navigate(`/checkout/${token}`)}
+          onNavigate={navigate}
+        />
       )}
     </ConsoleShell>
   );

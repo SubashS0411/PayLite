@@ -12,6 +12,7 @@ import { api } from '../api/client';
 import { TEST_PAYER_IDS } from '../core/types';
 import type { CheckoutView as CheckoutState } from '../core/types';
 import { formatINR } from '../core/money';
+import { DEFAULT_CHECKOUT_ACCENT, getAccessibleButtonPalette } from '../core/theme';
 import { ShieldMedallion } from '../components/BrandMark';
 
 export function CheckoutView({
@@ -110,13 +111,20 @@ export function CheckoutView({
     URL.revokeObjectURL(url);
   };
 
+  const theme = getAccessibleButtonPalette(view?.accentColor || DEFAULT_CHECKOUT_ACCENT);
+  const accentButtonStyle = {
+    background: `linear-gradient(180deg, ${theme.top} 0%, ${theme.bottom} 100%)`,
+    borderColor: theme.border,
+    color: theme.textColor,
+  };
+
   return (
     <div className="min-h-screen flex flex-col">
       <div className="flex-1 flex flex-col items-center justify-center px-4 py-10">
         <div className="w-full max-w-[390px] space-y-6">
           {loading ? (
             <div className="paylite-card p-8 text-center">
-              <Loader2 className="mx-auto h-7 w-7 animate-spin text-[#3D52A0]" />
+              <Loader2 className="mx-auto h-7 w-7 animate-spin" style={{ color: theme.base }} />
               <p className="mt-3 text-sm text-[#475569]">Loading payment details…</p>
             </div>
           ) : !view ? (
@@ -136,7 +144,7 @@ export function CheckoutView({
             <>
               {/* Merchant & Amount Header */}
               <div className="text-center space-y-2">
-                <ShieldMedallion />
+                <ShieldMedallion accentColor={theme.base} />
                 <div className="pt-2 text-base font-bold text-[#0F172A]">{view.merchantName}</div>
                 <div className="text-xs text-[#475569]">
                   Order <span className="font-mono font-medium text-[#0F172A]">{view.orderId}</span>
@@ -191,7 +199,9 @@ export function CheckoutView({
                             }}
                             className="w-full px-3 py-2 text-left hover:bg-[#F6F5FB] flex items-center justify-between gap-2 text-xs cursor-pointer"
                           >
-                            <span className="font-mono font-medium text-[#3D52A0]">{t.payerId}</span>
+                            <span className="font-mono font-medium" style={{ color: theme.base }}>
+                              {t.payerId}
+                            </span>
                             <span className="text-[#64748B] truncate">{t.expectedResult}</span>
                           </button>
                         ))}
@@ -208,7 +218,8 @@ export function CheckoutView({
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="paylite-btn-primary w-full rounded-xl py-3 text-sm font-semibold money-tabular cursor-pointer"
+                    className="w-full rounded-xl border py-3 text-sm font-semibold money-tabular shadow-sm transition-opacity hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                    style={accentButtonStyle}
                   >
                     {submitting ? 'Submitting…' : `Pay ${formatINR(view.amountPaise)}`}
                   </button>
@@ -277,7 +288,8 @@ export function CheckoutView({
                     <button
                       type="button"
                       onClick={handleSaveReceipt}
-                      className="paylite-btn-primary w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold cursor-pointer"
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl border py-2.5 text-sm font-semibold shadow-sm transition-opacity hover:opacity-95 cursor-pointer"
+                      style={accentButtonStyle}
                     >
                       <Download className="h-4 w-4" />
                       Save receipt
@@ -316,7 +328,8 @@ export function CheckoutView({
                       type="button"
                       disabled={submitting}
                       onClick={() => void handleRetry()}
-                      className="paylite-btn-primary w-full rounded-xl py-2.5 text-sm font-semibold cursor-pointer"
+                      className="w-full rounded-xl border py-2.5 text-sm font-semibold shadow-sm transition-opacity hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                      style={accentButtonStyle}
                     >
                       Try again
                     </button>

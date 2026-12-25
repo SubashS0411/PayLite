@@ -6,7 +6,8 @@
       "email": "anupriyaa@lotusbooks.in",
       "userName": "Anupriyaa",
       "passwordHash": "295b3416c60194bcb57603de2eadca94:2d70173492b9e281945c023360e7ad5268eb3e8553eeec73a727d00d769be4f7",
-      "createdAt": "2026-12-11T06:26:16.552Z"
+      "createdAt": "2026-12-11T06:26:16.552Z",
+      "checkoutAccentColor": "#3D52A0"
     }
   ],
   "apiKeys": [
@@ -30,8 +31,8 @@
       "id": "key_internal_proof",
       "merchantId": "mrc_lotus_books",
       "prefix": "sk_test_proof_...",
-      "keyHash": "b0a70f801c8b6e58ce7b4f6bd47a8001428f585555d9ebede6a96d54642ef386",
-      "createdAt": "2026-12-25T06:26:16.624Z",
+      "keyHash": "98d3e8ec1f0c7fe1966967573177ee26ddf75f935d6aa1723acf3326086b71c9",
+      "createdAt": "2026-12-25T12:03:08.843Z",
       "revokedAt": null
     }
   ],
@@ -67,16 +68,16 @@
       "currency": "INR",
       "payerVpa": "silent@paylite",
       "note": "Paperback bundle — Order ORD-1041",
-      "status": "PENDING",
+      "status": "SUCCEEDED",
       "needsReview": false,
       "reviewReason": null,
-      "checkCount": 2,
-      "nextCheckAt": "2026-12-25T06:36:16.552Z",
+      "checkCount": 3,
+      "nextCheckAt": null,
       "webhookCount": 0,
       "verifiedWebhookCount": 0,
       "debitRef": "bnk_31b0e2c4",
       "createdAt": "2026-12-25T06:05:16.552Z",
-      "updatedAt": "2026-12-25T06:05:28.552Z"
+      "updatedAt": "2026-12-25T11:58:09.033Z"
     },
     {
       "id": "pay_4a19d8f1c902",
@@ -109,16 +110,16 @@
       "currency": "INR",
       "payerVpa": "silent@paylite",
       "note": "Collector box set — Order ORD-1039",
-      "status": "PENDING",
+      "status": "SUCCEEDED",
       "needsReview": false,
       "reviewReason": null,
-      "checkCount": 3,
-      "nextCheckAt": "2026-12-25T06:36:16.552Z",
+      "checkCount": 4,
+      "nextCheckAt": null,
       "webhookCount": 0,
       "verifiedWebhookCount": 0,
       "debitRef": "bnk_2b88c3a0",
       "createdAt": "2026-12-25T05:57:16.552Z",
-      "updatedAt": "2026-12-25T05:57:28.552Z"
+      "updatedAt": "2026-12-25T11:58:09.034Z"
     },
     {
       "id": "pay_6e52f1b9d203",
@@ -948,6 +949,28 @@
       "source": "bank_response",
       "title": "Succeeded",
       "detail": "Conditional update applied; 1 bank debit confirmed."
+    },
+    {
+      "id": "hst_1452bfc6ed",
+      "at": "2026-12-25T11:58:09.033Z",
+      "paymentId": "pay_7c31b0e2a419",
+      "fromStatus": "PENDING",
+      "toStatus": "SUCCEEDED",
+      "event": "BANK_APPROVED",
+      "source": "retry_worker",
+      "title": "Succeeded",
+      "detail": "Retry worker confirmed bank debit; conditional update applied (1 debit)."
+    },
+    {
+      "id": "hst_5121454eb8",
+      "at": "2026-12-25T11:58:09.034Z",
+      "paymentId": "pay_2b88c3a0f114",
+      "fromStatus": "PENDING",
+      "toStatus": "SUCCEEDED",
+      "event": "BANK_APPROVED",
+      "source": "retry_worker",
+      "title": "Succeeded",
+      "detail": "Retry worker confirmed bank debit; conditional update applied (1 debit)."
     }
   ],
   "webhookEvents": [
@@ -1211,6 +1234,20 @@
       "kind": "DEBIT",
       "payerVpa": "success@paylite",
       "receivedAt": "2026-12-25T06:26:38.308Z"
+    },
+    {
+      "id": "breq_704baa77",
+      "reference": "pay_7c31b0e2a419",
+      "kind": "STATUS_CHECK",
+      "payerVpa": "",
+      "receivedAt": "2026-12-25T11:58:09.033Z"
+    },
+    {
+      "id": "breq_8a65dc8d",
+      "reference": "pay_2b88c3a0f114",
+      "kind": "STATUS_CHECK",
+      "payerVpa": "",
+      "receivedAt": "2026-12-25T11:58:09.034Z"
     }
   ],
   "simulatorConfig": {

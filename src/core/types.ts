@@ -147,6 +147,18 @@ export interface HourlyBucket {
   failed: number;
 }
 
+export interface DailyTrendPoint {
+  dateKey: string;
+  label: string;
+  volumePaise: number;
+  volumeRupees: number;
+  totalCount: number;
+  succeededCount: number;
+  failedCount: number;
+  pendingCount: number;
+  successRatePct: number | null;
+}
+
 export interface OverviewMetrics {
   collectedTodayPaise: number;
   succeededTodayCount: number;
@@ -156,6 +168,7 @@ export interface OverviewMetrics {
   needsReviewCount: number;
   totalPayments: number;
   hourly: HourlyBucket[];
+  dailyTrend: DailyTrendPoint[];
   recentPayments: Payment[];
   attentionCases: Array<{
     id: string;
@@ -206,9 +219,14 @@ export interface ProofResult {
   }>;
 }
 
+export interface CheckoutThemeSettings {
+  accentColor: string;
+}
+
 export interface CheckoutView {
   token: string;
   merchantName: string;
+  accentColor: string;
   orderId: string;
   amountPaise: number;
   note: string;

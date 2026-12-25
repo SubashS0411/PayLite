@@ -5,6 +5,7 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { DEMO_MERCHANT_ID, PayLiteEngine } from './server/engine.ts';
+import { buildCsvFilename, buildReconciliationCsv } from './src/core/csv.ts';
 import type { ProofScenarioId, SimulatorConfig } from './src/core/types.ts';
 
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
@@ -275,6 +276,21 @@ app.get('/api/console/payments', requireConsoleSession, (req: Request, res: Resp
   res.json({ payments });
 });
 
+app.get('/api/console/payments/export.csv', requireConsoleSession, (req: Request, res: Response) => {
+  const merchantId = (req as Request & { merchantId: string }).merchantId;
+  const rows = engine.getReconciliationRows(merchantId, {
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    range: typeof req.query.range === 'string' ? req.query.range : undefined,
+  });
+  const csv = buildReconciliationCsv(rows);
+  const filename = buildCsvFilename();
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(csv);
+});
+
 app.get('/api/console/payments/:id', requireConsoleSession, (req: Request, res: Response) => {
   const merchantId = (req as Request & { merchantId: string }).merchantId;
   const detail = engine.getPaymentDetail(merchantId, req.params.id);
@@ -371,6 +387,31 @@ app.delete('/api/console/api-keys/:keyId', requireConsoleSession, (req: Request,
 app.get('/api/console/webhooks', requireConsoleSession, (req: Request, res: Response) => {
   const merchantId = (req as Request & { merchantId: string }).merchantId;
   res.json({ webhooks: engine.listWebhookLogs(merchantId) });
+});
+
+app.get('/api/console/settings', requireConsoleSession, (req: Request, res: Response) => {
+  const merchantId = (req as Request & { merchantId: string }).merchantId;
+  const merchant = engine.getMerchant(merchantId)!;
+  res.json({
+    merchant: {
+      id: merchant.id,
+      name: merchant.name,
+      email: merchant.email,
+      createdAt: merchant.createdAt,
+    },
+    theme: engine.getCheckoutTheme(merchantId),
+  });
+});
+
+app.put('/api/console/settings/theme', requireConsoleSession, (req: Request, res: Response) => {
+  const merchantId = (req as Request & { merchantId: string }).merchantId;
+  const accentColor = typeof req.body?.accentColor === 'string' ? req.body.accentColor : '';
+  const result = engine.updateCheckoutTheme(merchantId, accentColor);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ theme: result.theme });
 });
 
 // ---------------- Hosted Checkout (Public Customer Endpoints) ----------------

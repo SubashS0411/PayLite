@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   ReceiptText,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -26,7 +27,8 @@ export type ConsoleRoute =
   | 'review'
   | 'developers'
   | 'simulator'
-  | 'proof-lab';
+  | 'proof-lab'
+  | 'settings';
 
 interface NavItem {
   id: Exclude<ConsoleRoute, 'payment-detail'>;
@@ -36,13 +38,14 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'overview', label: 'Overview', href: '/', icon: LayoutGrid },
+  { id: 'overview', label: 'Overview', href: '/overview', icon: LayoutGrid },
   { id: 'payments', label: 'Payments', href: '/payments', icon: ReceiptText },
   { id: 'links', label: 'Payment links', href: '/links', icon: Link2 },
   { id: 'review', label: 'Review queue', href: '/review', icon: Flag },
   { id: 'developers', label: 'Developers', href: '/developers', icon: Code2 },
   { id: 'simulator', label: 'Bank simulator', href: '/simulator', icon: SlidersHorizontal },
   { id: 'proof-lab', label: 'Proof lab', href: '/proof-lab', icon: ShieldCheck },
+  { id: 'settings', label: 'Settings', href: '/settings', icon: Settings },
 ];
 
 export function ConsoleShell({
