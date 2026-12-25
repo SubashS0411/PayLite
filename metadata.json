@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "PayLite",
+  "description": "Idempotent UPI-style test payments console, hosted checkout, bank simulator, and proof lab built so a customer is never charged twice.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
