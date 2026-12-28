@@ -23,7 +23,7 @@ public class WebhookDispatcher {
     private final RestClient restClient;
     private final String webhookUrl;
     private final String webhookSecret;
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory());
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     public WebhookDispatcher(
         RestClient.Builder restClientBuilder,

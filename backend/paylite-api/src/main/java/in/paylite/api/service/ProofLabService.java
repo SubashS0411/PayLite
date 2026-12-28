@@ -55,7 +55,8 @@ public class ProofLabService {
         long startNs = System.nanoTime();
 
         List<Future<Map<String, Object>>> futures = new ArrayList<>();
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService pool = Executors.newFixedThreadPool(100);
+        try {
             for (int i = 0; i < 100; i++) {
                 final int idx = i;
                 futures.add(pool.submit(() -> {
@@ -111,6 +112,8 @@ public class ProofLabService {
                 "summaryLine", created + "x 201 Created · " + replayed + "x 200 Idempotent-Replayed",
                 "tiles", tiles
             );
+        } finally {
+            pool.shutdownNow();
         }
     }
 

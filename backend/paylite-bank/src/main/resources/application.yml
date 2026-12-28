@@ -4,9 +4,6 @@ server:
 spring:
   application:
     name: paylite-bank
-  threads:
-    virtual:
-      enabled: true
   datasource:
     url: ${BANK_DB_URL:jdbc:postgresql://localhost:5432/bank}
     username: ${BANK_DB_USER:paylite}

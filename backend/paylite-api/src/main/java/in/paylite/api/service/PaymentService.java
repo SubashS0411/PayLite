@@ -198,14 +198,13 @@ public class PaymentService {
                 .param("orderId", normOrder)
                 .query(PAYMENT_ROW_MAPPER)
                 .optional();
-            String existingId = existingLive.map(PaymentRow::id).orElse(null);
-            return new CreatePaymentResult(409, false, Map.of(
-                "type", "https://paylite.test/errors/order-already-live",
-                "title", "Order already has a live payment",
-                "status", 409,
-                "detail", "Order " + normOrder + " already has a live or successful payment.",
-                "existingPaymentId", existingId == null ? "" : existingId
-            ));
+            var conflictBody = new java.util.LinkedHashMap<String, Object>();
+            conflictBody.put("type", "https://paylite.test/errors/order-already-live");
+            conflictBody.put("title", "Order already has a live payment");
+            conflictBody.put("status", 409);
+            conflictBody.put("detail", "Order " + normOrder + " already has a live or successful payment.");
+            existingLive.map(PaymentRow::id).ifPresent(id -> conflictBody.put("existingPaymentId", id));
+            return new CreatePaymentResult(409, false, conflictBody);
         }
 
         if (inserted.isEmpty()) {

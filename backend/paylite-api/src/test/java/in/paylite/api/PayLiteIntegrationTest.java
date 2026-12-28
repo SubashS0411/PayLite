@@ -136,7 +136,8 @@ class PayLiteIntegrationTest {
         AtomicInteger replayed200 = new AtomicInteger();
         AtomicInteger serverErrors = new AtomicInteger();
 
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService pool = Executors.newFixedThreadPool(100);
+        try {
             List<Future<?>> futures = new ArrayList<>();
             for (int i = 0; i < 100; i++) {
                 futures.add(pool.submit(() -> {
@@ -153,15 +154,20 @@ class PayLiteIntegrationTest {
             }
             gate.countDown();
             for (var f : futures) f.get();
+        } finally {
+            pool.shutdownNow();
         }
 
-        assertEquals(1, created201.get());
-        assertEquals(99, replayed200.get());
-        assertEquals(0, serverErrors.get());
-        assertEquals(1, ids.size());
+        assertEquals(1, created201.get(), "Expected exactly 1 HTTP 201 Created");
+        assertEquals(99, replayed200.get(), "Expected exactly 99 HTTP 200 Idempotent-Replayed");
+        assertEquals(0, serverErrors.get(), "Expected 0 server errors");
+        assertEquals(1, ids.size(), "Expected all 100 replies to return the same payment ID");
         String paymentId = ids.iterator().next();
-        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(paymentId, new AtomicInteger()).get());
-        assertEquals("APPROVED", BANK_DEBITS.get(paymentId));
+        long dbCount = jdbc.sql("SELECT COUNT(*) FROM payments WHERE merchant_id = :mid AND idempotency_key = :k")
+            .param("mid", merchantId).param("k", idemKey).query(Long.class).single();
+        assertEquals(1L, dbCount, "Expected exactly 1 payment row in PostgreSQL");
+        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(paymentId, new AtomicInteger()).get(), "Expected exactly 1 debit request reaching the bank");
+        assertEquals("APPROVED", BANK_DEBITS.get(paymentId), "Expected exactly 1 bank debit");
     }
 
     @Test
@@ -169,26 +175,82 @@ class PayLiteIntegrationTest {
         var r1 = postPayment(apiKey, "idem-1", "{\"amountPaise\":49900,\"currency\":\"INR\",\"orderId\":\"ORD-T2\",\"payerVpa\":\"success@paylite\"}");
         assertEquals(201, r1.statusCode());
         String paymentId = extractField(r1.body(), "id");
+        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(paymentId, new AtomicInteger()).get());
 
-        // T2: Same key, changed amount -> 422
+        // T2: Same key, changed amount -> 422 problem+json and no new debit
         var r2 = postPayment(apiKey, "idem-1", "{\"amountPaise\":60000,\"currency\":\"INR\",\"orderId\":\"ORD-T2\",\"payerVpa\":\"success@paylite\"}");
         assertEquals(422, r2.statusCode());
+        assertTrue(r2.headers().firstValue("Content-Type").orElse("").contains("application/problem+json"));
+        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(paymentId, new AtomicInteger()).get());
 
-        // T3: Different key, same live order -> 409
-        var r3 = postPayment(apiKey, "idem-2", "{\"amountPaise\":49900,\"currency\":\"INR\",\"orderId\":\"ORD-T2\",\"payerVpa\":\"success@paylite\"}");
-        assertEquals(409, r3.statusCode());
+        // T3: 100 concurrent different keys for one order -> 1x 201, 99x 409, 1 payment, 1 bank call, 1 debit
+        CountDownLatch t3Gate = new CountDownLatch(1);
+        AtomicInteger t3Created = new AtomicInteger();
+        AtomicInteger t3Conflict = new AtomicInteger();
+        AtomicInteger t3Errors = new AtomicInteger();
+        Set<String> t3Ids = ConcurrentHashMap.newKeySet();
+        String t3Body = "{\"amountPaise\":49900,\"currency\":\"INR\",\"orderId\":\"ORD-T3-100\",\"payerVpa\":\"success@paylite\"}";
+        ExecutorService t3Pool = Executors.newFixedThreadPool(100);
+        try {
+            List<Future<?>> t3Futures = new ArrayList<>();
+            for (int i = 0; i < 100; i++) {
+                final String key = "t3-key-" + i;
+                t3Futures.add(t3Pool.submit(() -> {
+                    t3Gate.await();
+                    var resp = postPayment(apiKey, key, t3Body);
+                    if (resp.statusCode() == 201) {
+                        t3Created.incrementAndGet();
+                        t3Ids.add(extractField(resp.body(), "id"));
+                    } else if (resp.statusCode() == 409) {
+                        t3Conflict.incrementAndGet();
+                    } else if (resp.statusCode() >= 500) {
+                        t3Errors.incrementAndGet();
+                    }
+                    return null;
+                }));
+            }
+            t3Gate.countDown();
+            for (var f : t3Futures) f.get();
+        } finally {
+            t3Pool.shutdownNow();
+        }
+        assertEquals(1, t3Created.get(), "T3 expected exactly 1 HTTP 201 Created");
+        assertEquals(99, t3Conflict.get(), "T3 expected exactly 99 HTTP 409 Conflict");
+        assertEquals(0, t3Errors.get(), "T3 expected 0 server errors");
+        String t3PaymentId = t3Ids.iterator().next();
+        long t3DbCount = jdbc.sql("SELECT COUNT(*) FROM payments WHERE merchant_id = :mid AND order_id = 'ORD-T3-100'")
+            .param("mid", merchantId).query(Long.class).single();
+        assertEquals(1L, t3DbCount);
+        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(t3PaymentId, new AtomicInteger()).get());
+        assertEquals("APPROVED", BANK_DEBITS.get(t3PaymentId));
 
-        // T11: Decimal amount 100.5 -> 400
-        var r11 = postPayment(apiKey, "idem-dec", "{\"amountPaise\":100.5,\"currency\":\"INR\",\"orderId\":\"ORD-T11\",\"payerVpa\":\"success@paylite\"}");
-        assertEquals(400, r11.statusCode());
+        // T11: Decimal amounts 100.5 and 100.0 paise -> 400 problem+json and 0 rows
+        var r11a = postPayment(apiKey, "idem-dec-half", "{\"amountPaise\":100.5,\"currency\":\"INR\",\"orderId\":\"ORD-T11-A\",\"payerVpa\":\"success@paylite\"}");
+        assertEquals(400, r11a.statusCode());
+        assertTrue(r11a.headers().firstValue("Content-Type").orElse("").contains("application/problem+json"));
+        var r11b = postPayment(apiKey, "idem-dec-zero", "{\"amountPaise\":100.0,\"currency\":\"INR\",\"orderId\":\"ORD-T11-B\",\"payerVpa\":\"success@paylite\"}");
+        assertEquals(400, r11b.statusCode());
+        assertTrue(r11b.headers().firstValue("Content-Type").orElse("").contains("application/problem+json"));
+        long t11Count = jdbc.sql("SELECT COUNT(*) FROM payments WHERE merchant_id = :mid AND order_id IN ('ORD-T11-A', 'ORD-T11-B')")
+            .param("mid", merchantId).query(Long.class).single();
+        assertEquals(0L, t11Count);
 
-        // T12: Another merchant reads payment -> 404
+        // T12: Another merchant reads payment -> 404 problem+json and cannot see it in list
         var other = console.createMerchant("Other " + SecurityUtils.randomHex(3), "other-" + SecurityUtils.randomHex(3) + "@paylite.test", "password123");
         String otherKey = String.valueOf(other.get("rawApiKey"));
         var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/payments/" + paymentId))
             .header("X-API-Key", otherKey)
             .GET().build();
-        assertEquals(404, http.send(req, HttpResponse.BodyHandlers.ofString()).statusCode());
+        var otherDetail = http.send(req, HttpResponse.BodyHandlers.ofString());
+        assertEquals(404, otherDetail.statusCode());
+        assertTrue(otherDetail.headers().firstValue("Content-Type").orElse("").contains("application/problem+json"));
+
+        var listReq = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/payments"))
+            .header("X-API-Key", otherKey)
+            .GET().build();
+        var otherList = http.send(listReq, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, otherList.statusCode());
+        assertFalse(otherList.body().contains(paymentId), "Other merchant list must not include first merchant payment");
     }
 
     @Test
@@ -226,12 +288,15 @@ class PayLiteIntegrationTest {
         jdbc.sql("UPDATE payments SET next_check_at = NOW() - INTERVAL '5 seconds' WHERE id = :id").param("id", pid).update();
 
         CountDownLatch gate = new CountDownLatch(1);
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
             var f1 = pool.submit(() -> { gate.await(); return retryWorker.runOnce(); });
             var f2 = pool.submit(() -> { gate.await(); return retryWorker.runOnce(); });
             gate.countDown();
             f1.get();
             f2.get();
+        } finally {
+            pool.shutdownNow();
         }
         assertEquals(1, BANK_STATUS_CHECKS.getOrDefault(pid, new AtomicInteger()).get());
     }
