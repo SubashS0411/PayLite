@@ -118,7 +118,7 @@ export function ConsoleShell({
         </div>
 
         <nav className="p-3 space-y-1" aria-label="Primary navigation">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => session.isDemo || (item.id !== 'simulator' && item.id !== 'proof-lab')).map((item) => {
             const Icon = item.icon;
             const active = activeNavId === item.id;
             return (
@@ -156,7 +156,9 @@ export function ConsoleShell({
       </div>
 
       <div className="border-t border-[#E2E5F2] px-5 py-4 text-xs text-[#64748B]">
-        <div className="font-medium text-[#475569]">Demo profile active</div>
+        <div className="font-medium text-[#475569]">
+          {session.isDemo ? 'Demo profile active' : 'Live profile active'}
+        </div>
         <div className="mt-0.5 font-mono text-[11px] text-[#64748B]">INR only · Test bank</div>
       </div>
     </div>

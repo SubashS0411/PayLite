@@ -80,7 +80,7 @@ export function PaymentDetailView({
     );
   }
 
-  const { payment, history, webhooks } = data;
+  const { payment, history, webhooks, bankCalls = [] } = data;
 
   return (
     <div className="space-y-5">
@@ -246,6 +246,64 @@ export function PaymentDetailView({
           </dl>
         </aside>
       </div>
+
+      {/* Bank Calls */}
+      <section className="paylite-card overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#EEF1F8] flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-[#0F172A]">Bank calls</h2>
+          <span className="text-xs text-[#64748B] money-tabular">
+            {bankCalls.length} {bankCalls.length === 1 ? 'call' : 'calls'}
+          </span>
+        </div>
+        {bankCalls.length === 0 ? (
+          <p className="px-6 py-6 text-xs text-[#64748B]">
+            No outgoing bank calls have been recorded for this payment yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-[#EDE8F5]/75 border-b border-[#DDE3F0] text-xs font-medium text-[#475569]">
+                  <th className="py-2.5 pl-6 pr-3">Kind</th>
+                  <th className="py-2.5 px-3">HTTP</th>
+                  <th className="py-2.5 px-3">Outcome</th>
+                  <th className="py-2.5 px-3">Debit ref</th>
+                  <th className="py-2.5 px-3 text-right">Duration</th>
+                  <th className="py-2.5 pl-3 pr-6 text-right">Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EAEDF5] text-xs">
+                {bankCalls.map((call) => (
+                  <tr key={call.id}>
+                    <td className="py-3 pl-6 pr-3 font-medium text-[#0F172A] whitespace-nowrap">
+                      {call.kind === 'DEBIT' ? 'Debit' : 'Status check'}
+                    </td>
+                    <td className="py-3 px-3 font-mono text-[#334155] whitespace-nowrap money-tabular">
+                      {call.httpStatus ?? 'Timeout'}
+                    </td>
+                    <td className="py-3 px-3 font-medium text-[#334155] whitespace-nowrap">
+                      {call.outcome}
+                    </td>
+                    <td className="py-3 px-3 font-mono text-[#475569] whitespace-nowrap">
+                      {call.debitRef ?? '—'}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono text-[#475569] whitespace-nowrap money-tabular">
+                      {call.durationMs} ms
+                    </td>
+                    <td className="py-3 pl-3 pr-6 text-right text-[#64748B] money-tabular whitespace-nowrap">
+                      {new Date(call.at).toLocaleTimeString('en-IN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Webhook Deliveries with Signature Result */}
       <section className="paylite-card overflow-hidden">

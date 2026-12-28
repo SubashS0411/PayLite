@@ -6,7 +6,7 @@ import { CopyButton } from '../components/CopyButton';
 
 type DevTab = 'keys' | 'quickstart' | 'webhooks';
 
-export function DevelopersView() {
+export function DevelopersView({ isDemo = false }: { isDemo?: boolean }) {
   const [tab, setTab] = useState<DevTab>('keys');
   const [keys, setKeys] = useState<ApiKeySummary[]>([]);
   const [webhooks, setWebhooks] = useState<WebhookEventLog[]>([]);
@@ -259,15 +259,17 @@ export function DevelopersView() {
             <p className="text-xs text-[#475569]">
               Every callback is verified using constant-time HMAC-SHA256 over <code className="font-mono">timestamp + "." + rawBody</code> within a 5-minute window.
             </p>
-            <button
-              type="button"
-              disabled={testingBadSig}
-              onClick={() => void handleTestBadSignature()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DBE9] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F2FA] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ShieldAlert className="h-3.5 w-3.5 text-[#B91C1C]" />
-              {testingBadSig ? 'Sending…' : 'Send invalid signature test'}
-            </button>
+            {isDemo && (
+              <button
+                type="button"
+                disabled={testingBadSig}
+                onClick={() => void handleTestBadSignature()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DBE9] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F2FA] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShieldAlert className="h-3.5 w-3.5 text-[#B91C1C]" />
+                {testingBadSig ? 'Sending…' : 'Send invalid signature test'}
+              </button>
+            )}
           </div>
 
           {badSigBanner && (

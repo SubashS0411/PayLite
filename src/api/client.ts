@@ -15,6 +15,8 @@ import type {
   WebhookEventLog,
 } from '../core/types';
 
+export const IS_MOCK_MODE = import.meta.env.VITE_API_MODE === 'mock';
+
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 function apiUrl(path: string): string {
@@ -89,7 +91,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export const api = {
+const realApi = {
   getSession: async () => {
     const data = await request<SessionInfo>('/api/console/session');
     cachedCsrfToken = data.csrfToken || '';
@@ -230,3 +232,44 @@ export const api = {
       method: 'POST',
     }),
 };
+
+export type PayLiteApi = typeof realApi;
+
+let mockLoader: Promise<PayLiteApi> | null = null;
+function loadMockApi(): Promise<PayLiteApi> {
+  mockLoader ??= import('./mockClient').then((m) => m.mockApi);
+  return mockLoader;
+}
+
+export const api: PayLiteApi = IS_MOCK_MODE
+  ? {
+      getSession: async () => (await loadMockApi()).getSession(),
+      login: async (email, password) => (await loadMockApi()).login(email, password),
+      demoLogin: async () => (await loadMockApi()).demoLogin(),
+      signup: async (businessName, email, password) => (await loadMockApi()).signup(businessName, email, password),
+      logout: async () => (await loadMockApi()).logout(),
+      getOverview: async () => (await loadMockApi()).getOverview(),
+      listPayments: async (params) => (await loadMockApi()).listPayments(params),
+      exportReconciliationCsv: async (params) => (await loadMockApi()).exportReconciliationCsv(params),
+      getPaymentDetail: async (id) => (await loadMockApi()).getPaymentDetail(id),
+      checkPaymentStatus: async (id) => (await loadMockApi()).checkPaymentStatus(id),
+      listLinks: async () => (await loadMockApi()).listLinks(),
+      createLink: async (input) => (await loadMockApi()).createLink(input),
+      getReviewQueue: async () => (await loadMockApi()).getReviewQueue(),
+      closeReviewCase: async (paymentId, note) => (await loadMockApi()).closeReviewCase(paymentId, note),
+      listApiKeys: async () => (await loadMockApi()).listApiKeys(),
+      createApiKey: async () => (await loadMockApi()).createApiKey(),
+      revokeApiKey: async (keyId) => (await loadMockApi()).revokeApiKey(keyId),
+      listWebhooks: async () => (await loadMockApi()).listWebhooks(),
+      getSettings: async () => (await loadMockApi()).getSettings(),
+      updateCheckoutTheme: async (accentColor) => (await loadMockApi()).updateCheckoutTheme(accentColor),
+      testBadWebhookSignature: async () => (await loadMockApi()).testBadWebhookSignature(),
+      getSimulatorConfig: async () => (await loadMockApi()).getSimulatorConfig(),
+      updateSimulatorConfig: async (config) => (await loadMockApi()).updateSimulatorConfig(config),
+      resetSimulatorConfig: async () => (await loadMockApi()).resetSimulatorConfig(),
+      runProofScenario: async (scenarioId) => (await loadMockApi()).runProofScenario(scenarioId),
+      getCheckout: async (token) => (await loadMockApi()).getCheckout(token),
+      payCheckout: async (token, payerVpa) => (await loadMockApi()).payCheckout(token, payerVpa),
+      retryCheckout: async (token) => (await loadMockApi()).retryCheckout(token),
+    }
+  : realApi;

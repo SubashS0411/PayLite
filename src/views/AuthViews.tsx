@@ -7,9 +7,11 @@ import { CopyButton } from '../components/CopyButton';
 import { TestModeBanner } from '../components/TestModeBanner';
 
 export function LoginView({
+  isDemo = false,
   onSuccess,
   onGoSignup,
 }: {
+  isDemo?: boolean;
   onSuccess: () => void;
   onGoSignup: () => void;
 }) {
@@ -119,13 +121,15 @@ export function LoginView({
               {submitting ? 'Signing in…' : 'Log in'}
             </button>
 
-            <button
-              type="button"
-              onClick={() => void handleDemo()}
-              className="w-full rounded-lg border border-[#D4DBE9] bg-white py-2 text-xs font-semibold text-[#3D52A0] hover:bg-[#F4F2FA] cursor-pointer"
-            >
-              Continue with demo merchant (Lotus Books)
-            </button>
+            {isDemo && (
+              <button
+                type="button"
+                onClick={() => void handleDemo()}
+                className="w-full rounded-lg border border-[#D4DBE9] bg-white py-2 text-xs font-semibold text-[#3D52A0] hover:bg-[#F4F2FA] cursor-pointer"
+              >
+                Continue with demo merchant (Lotus Books)
+              </button>
+            )}
 
             <p className="text-center text-xs text-[#64748B]">
               New to PayLite?{' '}

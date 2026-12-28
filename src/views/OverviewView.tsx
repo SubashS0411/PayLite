@@ -209,7 +209,7 @@ export function OverviewView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-[#0F172A]">Payments by window</h2>
-              <p className="text-xs text-[#64748B] mt-0.5">Last 12 hours grouped by outcome</p>
+              <p className="text-xs text-[#64748B] mt-0.5">Last 6 hours grouped by outcome</p>
             </div>
             <div className="flex items-center gap-4 text-xs text-[#475569]">
               <span className="inline-flex items-center gap-1.5">
@@ -348,34 +348,54 @@ export function OverviewView({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EAEDF5] text-sm">
-              {data.recentPayments.map((p) => (
-                <tr
-                  key={p.id}
-                  onClick={() => onSelectPayment(p.id)}
-                  className="hover:bg-[#F5F6FC] transition-colors cursor-pointer"
-                >
-                  <td className="py-3.5 pl-6 pr-3 font-semibold text-[#0F172A] whitespace-nowrap">
-                    {p.orderId}
-                  </td>
-                  <td className="py-3.5 px-3 text-right font-semibold text-[#0F172A] money-tabular whitespace-nowrap">
-                    {formatINR(p.amountPaise)}
-                  </td>
-                  <td className="py-3.5 px-3 font-mono text-xs text-[#475569] whitespace-nowrap">
-                    {p.payerVpa}
-                  </td>
-                  <td className="py-3.5 px-3 whitespace-nowrap">
-                    <PaymentStatusBadge status={p.status} needsReview={p.needsReview} />
-                  </td>
-                  <td className="py-3.5 pl-3 pr-6 text-right text-xs text-[#475569] money-tabular whitespace-nowrap">
-                    {new Date(p.createdAt).toLocaleString('en-IN', {
-                      day: '2-digit',
-                      month: 'short',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+              {data.recentPayments.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-10 px-6 text-center">
+                    <p className="text-sm font-semibold text-[#0F172A]">No payments yet</p>
+                    <p className="mt-1 text-xs text-[#64748B]">
+                      Create a payment link or send a test API request to see payments appear here.
+                    </p>
                   </td>
                 </tr>
-              ))}
+              ) : (
+                data.recentPayments.map((p) => (
+                  <tr
+                    key={p.id}
+                    onClick={() => onSelectPayment(p.id)}
+                    className="hover:bg-[#F5F6FC] transition-colors cursor-pointer"
+                  >
+                    <td className="py-3.5 pl-6 pr-3 font-semibold text-[#0F172A] whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectPayment(p.id);
+                        }}
+                        className="hover:text-[#3D52A0] cursor-pointer"
+                      >
+                        {p.orderId}
+                      </button>
+                    </td>
+                    <td className="py-3.5 px-3 text-right font-semibold text-[#0F172A] money-tabular whitespace-nowrap">
+                      {formatINR(p.amountPaise)}
+                    </td>
+                    <td className="py-3.5 px-3 font-mono text-xs text-[#475569] whitespace-nowrap">
+                      {p.payerVpa}
+                    </td>
+                    <td className="py-3.5 px-3 whitespace-nowrap">
+                      <PaymentStatusBadge status={p.status} needsReview={p.needsReview} />
+                    </td>
+                    <td className="py-3.5 pl-3 pr-6 text-right text-xs text-[#475569] money-tabular whitespace-nowrap">
+                      {new Date(p.createdAt).toLocaleString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

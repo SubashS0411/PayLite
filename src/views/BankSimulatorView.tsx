@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
 import type { SimulatorConfig } from '../core/types';
 import { TEST_PAYER_IDS } from '../core/types';
@@ -15,18 +16,28 @@ export function BankSimulatorView() {
     neverSendWebhook: false,
     timingProfile: 'demo',
   });
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    void api
-      .getSimulatorConfig()
-      .then(setConfig)
-      .catch((err) => {
-        setErrorMsg(err instanceof Error ? err.message : 'Could not load simulator settings.');
-      });
+  const loadConfig = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const data = await api.getSimulatorConfig();
+      setConfig(data);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Could not load simulator settings.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadConfig();
+  }, [loadConfig]);
 
   const updateMix = (field: 'approvePct' | 'declinePct' | 'timeoutPct', nextValue: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextValue)));
@@ -80,6 +91,36 @@ export function BankSimulatorView() {
   };
 
   const total = config.approvePct + config.declinePct + config.timeoutPct;
+
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <div className="h-8 w-52 rounded-lg bg-[#DDE3F0]/70 animate-pulse" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="paylite-card p-6 h-80 lg:col-span-6 animate-pulse bg-white/80" />
+          <div className="paylite-card p-6 h-80 lg:col-span-6 animate-pulse bg-white/80" />
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="paylite-card p-8 text-center">
+        <AlertTriangle className="mx-auto h-8 w-8 text-[#B91C1C]" />
+        <h2 className="mt-3 text-base font-semibold text-[#0F172A]">Could not load bank simulator</h2>
+        <p className="mt-1 text-sm text-[#475569]">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => void loadConfig()}
+          className="mt-4 inline-flex items-center gap-2 rounded-lg border border-[#DDE3F0] bg-white px-4 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F4F2FA] cursor-pointer"
+        >
+          <RefreshCw className="h-4 w-4" />
+          Reload
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

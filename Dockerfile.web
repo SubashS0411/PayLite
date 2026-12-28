@@ -5,6 +5,8 @@ RUN npm ci
 COPY index.html tsconfig.json vite.config.ts ./
 COPY public ./public
 COPY src ./src
+ARG VITE_API_MODE=real
+ENV VITE_API_MODE=${VITE_API_MODE}
 RUN npm run build
 
 FROM nginx:1.27-alpine

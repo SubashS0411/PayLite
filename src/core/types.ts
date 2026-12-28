@@ -61,10 +61,23 @@ export interface Payment {
   updatedAt: string;
 }
 
+export interface BankCallLog {
+  id: string;
+  paymentId: string;
+  merchantId: string;
+  kind: 'DEBIT' | 'STATUS_CHECK';
+  httpStatus: number | null;
+  outcome: string;
+  debitRef: string | null;
+  durationMs: number;
+  at: string;
+}
+
 export interface PaymentDetailResponse {
   payment: Payment;
   history: StatusHistoryEntry[];
   webhooks: WebhookEventLog[];
+  bankCalls?: BankCallLog[];
 }
 
 export interface WebhookEventLog {

@@ -3,6 +3,7 @@ import { api } from './api/client';
 import type { SessionInfo } from './core/types';
 import { ConsoleShell } from './components/ConsoleShell';
 import type { ConsoleRoute } from './components/ConsoleShell';
+import { TestModeBanner } from './components/TestModeBanner';
 import { OverviewView } from './views/OverviewView';
 import { PaymentsView } from './views/PaymentsView';
 import { PaymentDetailView } from './views/PaymentDetailView';
@@ -75,7 +76,7 @@ export default function App() {
         merchant: null,
         userName: null,
         needsReviewCount: 0,
-        isDemo: true,
+        isDemo: false,
         csrfToken: '',
       });
     }
@@ -114,6 +115,7 @@ export default function App() {
   if (parsed.mode === 'login') {
     return (
       <LoginView
+        isDemo={Boolean(session?.isDemo)}
         onSuccess={() => {
           void refreshSession().then(() => navigate('/overview'));
         }}
@@ -148,8 +150,11 @@ export default function App() {
 
   if (!session) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-[#475569]">
-        Loading PayLite…
+      <div className="min-h-screen flex flex-col">
+        <TestModeBanner />
+        <div className="flex-1 flex items-center justify-center text-sm text-[#475569]">
+          Loading PayLite…
+        </div>
       </div>
     );
   }
@@ -157,6 +162,7 @@ export default function App() {
   if (!session.authenticated) {
     return (
       <LoginView
+        isDemo={session.isDemo}
         onSuccess={() => {
           void refreshSession().then(() => navigate('/overview'));
         }}
@@ -202,11 +208,25 @@ export default function App() {
       {parsed.consoleRoute === 'review' && (
         <ReviewQueueView onCaseCountChange={(count) => setNeedsReviewCount(count)} />
       )}
-      {parsed.consoleRoute === 'developers' && <DevelopersView />}
-      {parsed.consoleRoute === 'simulator' && <BankSimulatorView />}
-      {parsed.consoleRoute === 'proof-lab' && (
-        <ProofLabView onReviewUpdated={() => void refreshSession()} />
-      )}
+      {parsed.consoleRoute === 'developers' && <DevelopersView isDemo={session.isDemo} />}
+      {parsed.consoleRoute === 'simulator' &&
+        (session.isDemo ? (
+          <BankSimulatorView />
+        ) : (
+          <OverviewView
+            onNavigate={navigate}
+            onSelectPayment={(id) => navigate(`/payments/${id}`)}
+          />
+        ))}
+      {parsed.consoleRoute === 'proof-lab' &&
+        (session.isDemo ? (
+          <ProofLabView onReviewUpdated={() => void refreshSession()} />
+        ) : (
+          <OverviewView
+            onNavigate={navigate}
+            onSelectPayment={(id) => navigate(`/payments/${id}`)}
+          />
+        ))}
       {parsed.consoleRoute === 'settings' && (
         <SettingsView
           onOpenCheckout={(token) => navigate(`/checkout/${token}`)}

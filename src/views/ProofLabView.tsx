@@ -110,7 +110,7 @@ export function ProofLabView({ onReviewUpdated }: { onReviewUpdated: () => void 
             </h2>
             <p className="mt-0.5 text-xs text-[#64748B]">
               {result
-                ? `${result.subtitle} Executed in ${result.durationMs} ms against the local Express server and simulated mock bank (no real money).`
+                ? `${result.subtitle} Executed in ${result.durationMs} ms against the PayLite Spring Boot API and simulated mock bank (no real money).`
                 : 'Select any scenario above to run a server-side verification against the local PayLite API and simulated mock bank.'}
             </p>
           </div>
