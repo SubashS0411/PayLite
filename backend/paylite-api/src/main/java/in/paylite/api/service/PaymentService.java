@@ -70,7 +70,7 @@ public class PaymentService {
     ) {}
 
     public record BankDebitRequest(String reference, long amountPaise, String payerVpa, String merchantId, boolean suppressAutoWebhook) {}
-    public record BankDebitResponse(String status, String debitRef, boolean duplicate, String reason) {}
+    public record BankDebitResponse(String status, String debitRef, Boolean duplicate, String reason) {}
     public record BankStatusResponse(String outcome, String debitRef, Long amountPaise) {}
     public record CreatePaymentResult(int httpStatus, boolean replayed, Map<String, Object> body) {}
 
