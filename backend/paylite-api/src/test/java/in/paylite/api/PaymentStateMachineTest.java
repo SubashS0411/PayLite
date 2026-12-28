@@ -81,4 +81,33 @@ class PaymentStateMachineTest {
         assertTrue(MoneyValidator.validateAmountPaise(99L).isPresent());
         assertTrue(MoneyValidator.validateAmountPaise(10_000_001L).isPresent());
     }
+
+    @Test
+    void demoAndUpiRetrySchedulesMatchPrdWithJitterAndReviewFlag() {
+        long[] expectedDemoMs = {5_000L, 10_000L, 20_000L, 40_000L, 80_000L, 300_000L, 300_000L};
+        for (int checks = 0; checks < expectedDemoMs.length; checks++) {
+            var base = PaymentStateMachine.computeRetrySchedule("demo", checks, 0.0);
+            var min = PaymentStateMachine.computeRetrySchedule("demo", checks, -0.5); // clamped to -0.2
+            var max = PaymentStateMachine.computeRetrySchedule("demo", checks, 0.5);  // clamped to +0.2
+            assertEquals(expectedDemoMs[checks], base.delay().toMillis());
+            assertEquals(Math.round(expectedDemoMs[checks] * 0.8), min.delay().toMillis());
+            assertEquals(Math.round(expectedDemoMs[checks] * 1.2), max.delay().toMillis());
+            assertFalse(base.shouldFlagForReview());
+        }
+        assertFalse(PaymentStateMachine.computeRetrySchedule("demo", 9, 0.0).shouldFlagForReview());
+        assertTrue(PaymentStateMachine.computeRetrySchedule("demo", 10, 0.0).shouldFlagForReview());
+        assertEquals(300_000L, PaymentStateMachine.computeRetrySchedule("demo", 10, 0.0).delay().toMillis());
+
+        long[] expectedUpiMs = {90_000L, 600_000L, 3_600_000L};
+        for (int checks = 0; checks < expectedUpiMs.length; checks++) {
+            var base = PaymentStateMachine.computeRetrySchedule("upi", checks, 0.0);
+            var min = PaymentStateMachine.computeRetrySchedule("upi", checks, -0.2);
+            var max = PaymentStateMachine.computeRetrySchedule("upi", checks, 0.2);
+            assertEquals(expectedUpiMs[checks], base.delay().toMillis());
+            assertEquals(Math.round(expectedUpiMs[checks] * 0.8), min.delay().toMillis());
+            assertEquals(Math.round(expectedUpiMs[checks] * 1.2), max.delay().toMillis());
+            assertFalse(base.shouldFlagForReview());
+        }
+        assertTrue(PaymentStateMachine.computeRetrySchedule("upi", 3, 0.0).shouldFlagForReview());
+    }
 }

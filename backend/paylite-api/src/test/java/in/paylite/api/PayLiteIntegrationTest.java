@@ -95,6 +95,9 @@ class PayLiteIntegrationTest {
                     if ("silent@paylite".equals(vpa)) {
                         BANK_DEBITS.putIfAbsent(ref, "APPROVED");
                         sendJson(exchange, 200, "{\"status\":\"TIMED_OUT\",\"debitRef\":\"bnk_silent\"}");
+                    } else if ("timeout_forever@paylite".equals(vpa)) {
+                        BANK_DEBITS.putIfAbsent(ref, "PROCESSING");
+                        sendJson(exchange, 200, "{\"status\":\"TIMED_OUT\",\"debitRef\":null}");
                     } else if ("repeat@paylite".equals(vpa)) {
                         BANK_DEBITS.putIfAbsent(ref, "APPROVED");
                         sendJson(exchange, 200, "{\"status\":\"TIMED_OUT\",\"debitRef\":\"bnk_repeat\"}");
@@ -456,6 +459,219 @@ class PayLiteIntegrationTest {
             pool.shutdownNow();
         }
         assertEquals(1, BANK_STATUS_CHECKS.getOrDefault(pid, new AtomicInteger()).get());
+    }
+
+    @Test
+    void t4SilentBankSettledByWorkerAndFlagsAfterTenChecks() throws Exception {
+        // Part A: Bank takes money and goes silent -> PENDING -> worker settles to SUCCEEDED, 1 debit
+        var r = postPayment(apiKey, "t4-silent", "{\"amountPaise\":55000,\"currency\":\"INR\",\"orderId\":\"ORD-T4-SILENT\",\"payerVpa\":\"silent@paylite\"}");
+        assertEquals(201, r.statusCode());
+        String pid = extractField(r.body(), "id");
+        var initial = payments.findForMerchant(merchantId, pid).orElseThrow();
+        assertEquals("PENDING", initial.status().name());
+        assertFalse(initial.needsReview());
+        assertNotNull(initial.nextCheckAt());
+
+        jdbc.sql("UPDATE payments SET next_check_at = NOW() - INTERVAL '5 seconds' WHERE id = :id").param("id", pid).update();
+        retryWorker.runOnce();
+
+        var settled = payments.findForMerchant(merchantId, pid).orElseThrow();
+        assertEquals("SUCCEEDED", settled.status().name());
+        assertFalse(settled.needsReview());
+        assertEquals(1, settled.checkCount());
+        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(pid, new AtomicInteger()).get());
+        assertEquals("APPROVED", BANK_DEBITS.get(pid));
+
+        // Part B: Bank keeps responding PROCESSING -> stays PENDING (never FAILED) and flags after 10 checks
+        var rt = postPayment(apiKey, "t4-timeout", "{\"amountPaise\":55000,\"currency\":\"INR\",\"orderId\":\"ORD-T4-TIMEOUT\",\"payerVpa\":\"timeout_forever@paylite\"}");
+        assertEquals(201, rt.statusCode());
+        String tPid = extractField(rt.body(), "id");
+        while (payments.findForMerchant(merchantId, tPid).orElseThrow().checkCount() < 10) {
+            jdbc.sql("UPDATE payments SET next_check_at = NOW() - INTERVAL '5 seconds' WHERE id = :id AND status = 'PENDING'")
+                .param("id", tPid).update();
+            retryWorker.runOnce();
+        }
+        var afterTen = payments.findForMerchant(merchantId, tPid).orElseThrow();
+        assertEquals("PENDING", afterTen.status().name(), "Timeouts must never mark payment Failed");
+        assertTrue(afterTen.needsReview(), "Demo profile must flag for review after 10 checks");
+        assertNotNull(afterTen.nextCheckAt(), "Must keep scheduling checks after flagging");
+        long flaggedEvents = jdbc.sql("""
+                SELECT COUNT(*) FROM payment_status_history
+                WHERE payment_id = :id AND event = 'MAX_CHECKS_FLAGGED'
+                  AND detail LIKE 'Reached 10 checks under demo profile%'
+                """)
+            .param("id", tPid).query(Long.class).single();
+        assertEquals(1L, flaggedEvents);
+    }
+
+    @Test
+    void t5LostRequestResentWithSameReferenceAndOneDebit() throws Exception {
+        var r = postPayment(apiKey, "t5-lost", "{\"amountPaise\":62500,\"currency\":\"INR\",\"orderId\":\"ORD-T5-LOST\",\"payerVpa\":\"lost@paylite\"}");
+        assertEquals(201, r.statusCode());
+        String pid = extractField(r.body(), "id");
+
+        var afterCreate = payments.findForMerchant(merchantId, pid).orElseThrow();
+        assertEquals("PENDING", afterCreate.status().name());
+        assertEquals(0, BANK_DEBIT_CALLS.getOrDefault(pid, new AtomicInteger()).get(), "First request must be lost before reaching bank");
+        assertNull(BANK_DEBITS.get(pid));
+
+        jdbc.sql("UPDATE payments SET next_check_at = NOW() - INTERVAL '5 seconds' WHERE id = :id").param("id", pid).update();
+        retryWorker.runOnce();
+
+        var settled = payments.findForMerchant(merchantId, pid).orElseThrow();
+        assertEquals("SUCCEEDED", settled.status().name());
+        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(pid, new AtomicInteger()).get(), "Resend must reach bank exactly once");
+        assertEquals("APPROVED", BANK_DEBITS.get(pid));
+
+        var callOutcomes = jdbc.sql("SELECT kind, outcome FROM bank_calls WHERE payment_id = :id AND merchant_id = :mid ORDER BY at ASC")
+            .param("id", pid).param("mid", merchantId)
+            .query((rs, _i) -> rs.getString("kind") + ":" + rs.getString("outcome"))
+            .list();
+        assertEquals(List.of("DEBIT:LOST", "STATUS_CHECK:NOT_FOUND", "DEBIT:APPROVED"), callOutcomes);
+    }
+
+    @Test
+    void t10CrashRecoveryAtAllFourCrashPoints() throws Exception {
+        // Crash 1: After saving CREATED, before PENDING
+        String staleCreatedId = "pay_cr1_" + SecurityUtils.randomHex(4);
+        String freshCreatedId = "pay_cr1f_" + SecurityUtils.randomHex(4);
+        jdbc.sql("""
+                INSERT INTO payments (
+                    id, merchant_id, idempotency_key, request_hash, order_id,
+                    amount_paise, currency, payer_vpa, note, status, created_at, updated_at
+                ) VALUES (
+                    :id, :mid, :key, :hash, :ord,
+                    41000, 'INR', 'success@paylite', 'Crash 1 stale', 'CREATED',
+                    NOW() - INTERVAL '35 seconds', NOW() - INTERVAL '35 seconds'
+                )
+                """)
+            .param("id", staleCreatedId).param("mid", merchantId)
+            .param("key", "cr1-stale-" + staleCreatedId)
+            .param("hash", SecurityUtils.computeRequestHash(41000, "INR", "ORD-CR1-STALE", "success@paylite"))
+            .param("ord", "ORD-CR1-STALE")
+            .update();
+        jdbc.sql("""
+                INSERT INTO payments (
+                    id, merchant_id, idempotency_key, request_hash, order_id,
+                    amount_paise, currency, payer_vpa, note, status, created_at, updated_at
+                ) VALUES (
+                    :id, :mid, :key, :hash, :ord,
+                    41000, 'INR', 'success@paylite', 'Crash 1 fresh', 'CREATED',
+                    NOW() - INTERVAL '5 seconds', NOW() - INTERVAL '5 seconds'
+                )
+                """)
+            .param("id", freshCreatedId).param("mid", merchantId)
+            .param("key", "cr1-fresh-" + freshCreatedId)
+            .param("hash", SecurityUtils.computeRequestHash(41000, "INR", "ORD-CR1-FRESH", "success@paylite"))
+            .param("ord", "ORD-CR1-FRESH")
+            .update();
+
+        retryWorker.runOnce();
+        var staleRecovered = payments.findForMerchant(merchantId, staleCreatedId).orElseThrow();
+        assertEquals("SUCCEEDED", staleRecovered.status().name());
+        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(staleCreatedId, new AtomicInteger()).get());
+        assertEquals("APPROVED", BANK_DEBITS.get(staleCreatedId));
+        var freshStillCreated = payments.findForMerchant(merchantId, freshCreatedId).orElseThrow();
+        assertEquals("CREATED", freshStillCreated.status().name(), "CREATED row younger than 30s must not be claimed yet");
+
+        // Crash 2: After PENDING, before bank call (bank has no record -> NOT_FOUND -> resend)
+        String cr2Id = "pay_cr2_" + SecurityUtils.randomHex(4);
+        jdbc.sql("""
+                INSERT INTO payments (
+                    id, merchant_id, idempotency_key, request_hash, order_id,
+                    amount_paise, currency, payer_vpa, note, status, next_check_at, created_at, updated_at
+                ) VALUES (
+                    :id, :mid, :key, :hash, :ord,
+                    42000, 'INR', 'success@paylite', 'Crash 2', 'PENDING',
+                    NOW() - INTERVAL '5 seconds', NOW() - INTERVAL '10 seconds', NOW() - INTERVAL '10 seconds'
+                )
+                """)
+            .param("id", cr2Id).param("mid", merchantId)
+            .param("key", "cr2-" + cr2Id)
+            .param("hash", SecurityUtils.computeRequestHash(42000, "INR", "ORD-CR2", "success@paylite"))
+            .param("ord", "ORD-CR2")
+            .update();
+
+        retryWorker.runOnce();
+        var cr2Recovered = payments.findForMerchant(merchantId, cr2Id).orElseThrow();
+        assertEquals("SUCCEEDED", cr2Recovered.status().name());
+        assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(cr2Id, new AtomicInteger()).get());
+        assertEquals("APPROVED", BANK_DEBITS.get(cr2Id));
+
+        // Crash 3: After bank debited, before API saved response (STATUS_CHECK applies result with 0 extra debits)
+        String cr3Id = "pay_cr3_" + SecurityUtils.randomHex(4);
+        BANK_DEBITS.put(cr3Id, "APPROVED");
+        jdbc.sql("""
+                INSERT INTO payments (
+                    id, merchant_id, idempotency_key, request_hash, order_id,
+                    amount_paise, currency, payer_vpa, note, status, next_check_at, created_at, updated_at
+                ) VALUES (
+                    :id, :mid, :key, :hash, :ord,
+                    43000, 'INR', 'success@paylite', 'Crash 3', 'PENDING',
+                    NOW() - INTERVAL '5 seconds', NOW() - INTERVAL '10 seconds', NOW() - INTERVAL '10 seconds'
+                )
+                """)
+            .param("id", cr3Id).param("mid", merchantId)
+            .param("key", "cr3-" + cr3Id)
+            .param("hash", SecurityUtils.computeRequestHash(43000, "INR", "ORD-CR3", "success@paylite"))
+            .param("ord", "ORD-CR3")
+            .update();
+
+        retryWorker.runOnce();
+        var cr3Recovered = payments.findForMerchant(merchantId, cr3Id).orElseThrow();
+        assertEquals("SUCCEEDED", cr3Recovered.status().name());
+        assertEquals(0, BANK_DEBIT_CALLS.getOrDefault(cr3Id, new AtomicInteger()).get(), "Crash 3 must not send another debit");
+        assertEquals(1, BANK_STATUS_CHECKS.getOrDefault(cr3Id, new AtomicInteger()).get());
+
+        // Crash 4: Crash while handling webhook -> whole tx rolls back, redelivery applies cleanly
+        String cr4Id = "pay_cr4_" + SecurityUtils.randomHex(4);
+        jdbc.sql("""
+                INSERT INTO payments (
+                    id, merchant_id, idempotency_key, request_hash, order_id,
+                    amount_paise, currency, payer_vpa, note, status, next_check_at, created_at, updated_at
+                ) VALUES (
+                    :id, :mid, :key, :hash, :ord,
+                    44000, 'INR', 'silent@paylite', 'Crash 4', 'PENDING',
+                    NOW() + INTERVAL '60 seconds', NOW(), NOW()
+                )
+                """)
+            .param("id", cr4Id).param("mid", merchantId)
+            .param("key", "cr4-" + cr4Id)
+            .param("hash", SecurityUtils.computeRequestHash(44000, "INR", "ORD-CR4", "silent@paylite"))
+            .param("ord", "ORD-CR4")
+            .update();
+
+        String eventId = "evt_cr4_" + SecurityUtils.randomHex(4);
+        String whBody = "{\"eventId\":\"" + eventId + "\",\"reference\":\"" + cr4Id + "\",\"outcome\":\"APPROVED\",\"amountPaise\":44000,\"merchantId\":\"" + merchantId + "\"}";
+        String fnName = "fail_cr4_" + SecurityUtils.randomHex(4);
+        String trgName = "trg_" + fnName;
+        jdbc.sql("CREATE OR REPLACE FUNCTION " + fnName + "() RETURNS TRIGGER AS $$ BEGIN IF NEW.payment_id = '" + cr4Id + "' THEN RAISE EXCEPTION 'simulated mid-webhook crash'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql").update();
+        jdbc.sql("CREATE TRIGGER " + trgName + " BEFORE INSERT ON payment_status_history FOR EACH ROW EXECUTE FUNCTION " + fnName + "()").update();
+        try {
+            String ts1 = String.valueOf(Instant.now().getEpochSecond());
+            String sig1 = SecurityUtils.hmacSha256Hex(ts1 + "." + whBody, WEBHOOK_SECRET);
+            var failedWh = postWebhook(ts1, sig1, whBody);
+            assertTrue(failedWh.statusCode() >= 500, "Mid-webhook failure must return 5xx to trigger redelivery");
+
+            long evtRows = jdbc.sql("SELECT COUNT(*) FROM webhook_events WHERE event_id = :id").param("id", eventId).query(Long.class).single();
+            assertEquals(0L, evtRows, "webhook_events insert must roll back with the failed tx");
+            var stillPending = payments.findForMerchant(merchantId, cr4Id).orElseThrow();
+            assertEquals("PENDING", stillPending.status().name());
+            assertEquals(0, stillPending.webhookCount());
+        } finally {
+            jdbc.sql("DROP TRIGGER IF EXISTS " + trgName + " ON payment_status_history").update();
+            jdbc.sql("DROP FUNCTION IF EXISTS " + fnName + "()").update();
+        }
+
+        String ts2 = String.valueOf(Instant.now().getEpochSecond());
+        String sig2 = SecurityUtils.hmacSha256Hex(ts2 + "." + whBody, WEBHOOK_SECRET);
+        var redelivered = postWebhook(ts2, sig2, whBody);
+        assertEquals(200, redelivered.statusCode());
+        assertTrue(redelivered.body().contains("\"disposition\":\"APPLIED\""), redelivered.body());
+        var cr4Settled = payments.findForMerchant(merchantId, cr4Id).orElseThrow();
+        assertEquals("SUCCEEDED", cr4Settled.status().name());
+        long evtRowsAfter = jdbc.sql("SELECT COUNT(*) FROM webhook_events WHERE event_id = :id").param("id", eventId).query(Long.class).single();
+        assertEquals(1L, evtRowsAfter);
     }
 
     @Test

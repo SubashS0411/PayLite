@@ -57,21 +57,32 @@ public class RetryWorker {
                 .query(PaymentService.PAYMENT_ROW_MAPPER)
                 .list();
 
+            var claimedToCheck = new java.util.ArrayList<PaymentService.PaymentRow>();
             for (PaymentService.PaymentRow p : due) {
                 if (p.status() == Status.CREATED) {
-                    payments.conditionalTransition(p.id(), Status.CREATED, Event.SENT_TO_BANK, "retry_worker",
+                    boolean moved = payments.conditionalTransition(p.id(), Status.CREATED, Event.SENT_TO_BANK, "retry_worker",
                         "Worker claimed unsent payment",
                         "Recovered stale CREATED payment and moved to Pending before calling bank.",
                         null, null, claimUntil, false);
+                    if (moved) {
+                        claimedToCheck.add(p);
+                    }
                 } else {
-                    jdbc.sql("UPDATE payments SET next_check_at = :until, updated_at = :now WHERE id = :id")
+                    int updated = jdbc.sql("""
+                            UPDATE payments
+                            SET next_check_at = :until, updated_at = :now
+                            WHERE id = :id AND status = 'PENDING'
+                            """)
                         .param("until", Timestamp.from(claimUntil))
                         .param("now", Timestamp.from(now))
                         .param("id", p.id())
                         .update();
+                    if (updated == 1) {
+                        claimedToCheck.add(p);
+                    }
                 }
             }
-            return due;
+            return claimedToCheck;
         });
 
         if (claimed == null || claimed.isEmpty()) return 0;
