@@ -97,21 +97,21 @@ public class ProofLabService {
                 && metrics != null && metrics.debitRequests() == 1 && metrics.debitsTaken() == 1
                 && created == 1 && replayed == 99 && errors == 0;
             long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
-            return Map.of(
-                "scenarioId", "burst_100",
-                "title", "100 identical requests",
-                "passed", passed,
-                "ranAt", Instant.now().toString(),
-                "durationMs", durationMs,
-                "requestsSent", 100,
-                "paymentsCreated", uniqueIds.size(),
-                "debitRequestsToBank", metrics != null ? metrics.debitRequests() : 0,
-                "debitsTaken", metrics != null ? metrics.debitsTaken() : 0,
-                "paymentId", paymentId,
-                "orderId", orderId,
-                "summaryLine", created + "x 201 Created · " + replayed + "x 200 Idempotent-Replayed",
-                "tiles", tiles
-            );
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("scenarioId", "burst_100");
+            result.put("title", "100 identical requests");
+            result.put("passed", passed);
+            result.put("ranAt", Instant.now().toString());
+            result.put("durationMs", durationMs);
+            result.put("requestsSent", 100);
+            result.put("paymentsCreated", uniqueIds.size());
+            result.put("debitRequestsToBank", metrics != null ? metrics.debitRequests() : 0);
+            result.put("debitsTaken", metrics != null ? metrics.debitsTaken() : 0);
+            result.put("paymentId", paymentId);
+            result.put("orderId", orderId);
+            result.put("summaryLine", created + "x 201 Created · " + replayed + "x 200 Idempotent-Replayed");
+            result.put("tiles", tiles);
+            return result;
         } finally {
             pool.shutdownNow();
         }

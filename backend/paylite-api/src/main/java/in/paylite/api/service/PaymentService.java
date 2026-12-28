@@ -159,6 +159,8 @@ public class PaymentService {
         Instant now = clock.instant();
 
         // Step 1: Atomic INSERT ... ON CONFLICT DO NOTHING RETURNING (no check-then-insert).
+        // Omit conflict target so PostgreSQL cleanly suppresses conflicts on BOTH
+        // uq_payments_merchant_idem AND uq_payments_merchant_live_order regardless of index check order.
         Optional<PaymentRow> inserted;
         try {
             inserted = tx.execute(_status -> {
@@ -170,7 +172,7 @@ public class PaymentService {
                             :id, :merchantId, :idemKey, :reqHash, :orderId,
                             :amountPaise, 'INR', :payerVpa, :note, 'CREATED', :now, :now
                         )
-                        ON CONFLICT (merchant_id, idempotency_key) DO NOTHING
+                        ON CONFLICT DO NOTHING
                         RETURNING *
                         """)
                     .param("id", newId)
@@ -189,7 +191,29 @@ public class PaymentService {
                 return row;
             });
         } catch (DuplicateKeyException ex) {
-            // Partial unique index (merchant_id, order_id) WHERE status <> 'FAILED' fired!
+            inserted = Optional.empty();
+        }
+
+        if (inserted.isEmpty()) {
+            // Read by (merchant_id, idempotency_key) first: handles both index conflict orders cleanly.
+            var existingByKey = jdbc.sql("""
+                    SELECT * FROM payments
+                    WHERE merchant_id = :merchantId AND idempotency_key = :idemKey
+                    """)
+                .param("merchantId", merchantId)
+                .param("idemKey", normKey)
+                .query(PAYMENT_ROW_MAPPER)
+                .optional();
+            if (existingByKey.isPresent()) {
+                var existing = existingByKey.get();
+                if (!existing.requestHash().equals(requestHash)) {
+                    return problem(422, "idempotency-mismatch",
+                        "Idempotency key reused with different request",
+                        "This Idempotency-Key was already used with different payment parameters.");
+                }
+                return new CreatePaymentResult(200, true, toPaymentMap(existing));
+            }
+            // No row for this idempotency key means the partial unique index on (merchant_id, order_id) blocked it.
             var existingLive = jdbc.sql("""
                     SELECT * FROM payments
                     WHERE merchant_id = :merchantId AND order_id = :orderId AND status <> 'FAILED'
@@ -205,24 +229,6 @@ public class PaymentService {
             conflictBody.put("detail", "Order " + normOrder + " already has a live or successful payment.");
             existingLive.map(PaymentRow::id).ifPresent(id -> conflictBody.put("existingPaymentId", id));
             return new CreatePaymentResult(409, false, conflictBody);
-        }
-
-        if (inserted.isEmpty()) {
-            // Same idempotency key already existed: check request fingerprint
-            var existing = jdbc.sql("""
-                    SELECT * FROM payments
-                    WHERE merchant_id = :merchantId AND idempotency_key = :idemKey
-                    """)
-                .param("merchantId", merchantId)
-                .param("idemKey", normKey)
-                .query(PAYMENT_ROW_MAPPER)
-                .single();
-            if (!existing.requestHash().equals(requestHash)) {
-                return problem(422, "idempotency-mismatch",
-                    "Idempotency key reused with different request",
-                    "This Idempotency-Key was already used with different payment parameters.");
-            }
-            return new CreatePaymentResult(200, true, toPaymentMap(existing));
         }
 
         PaymentRow created = inserted.get();
