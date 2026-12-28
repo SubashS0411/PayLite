@@ -1,5 +1,6 @@
 package in.paylite.bank;
 
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,16 +24,24 @@ public class WebhookDispatcher {
     private final RestClient restClient;
     private final String webhookUrl;
     private final String webhookSecret;
+    private final long baseBackoffMs;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     public WebhookDispatcher(
         RestClient.Builder restClientBuilder,
         @Value("${paylite.bank.webhook-url}") String webhookUrl,
-        @Value("${paylite.bank.webhook-secret}") String webhookSecret
+        @Value("${paylite.bank.webhook-secret}") String webhookSecret,
+        @Value("${paylite.bank.webhook-retry-base-ms:1000}") long baseBackoffMs
     ) {
         this.restClient = restClientBuilder.build();
         this.webhookUrl = webhookUrl;
         this.webhookSecret = webhookSecret;
+        this.baseBackoffMs = Math.max(10L, baseBackoffMs);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        scheduler.shutdownNow();
     }
 
     public static String sign(String timestamp, String rawBody, String secret) {
@@ -82,10 +91,12 @@ public class WebhookDispatcher {
         } catch (Exception ex) {
             log.warn("Webhook delivery failed for paymentId={} eventId={} attempt={}", reference, eventId, attempt);
         }
-        if (attempt < 6) {
-            long backoffMs = Math.min(30_000L, 1_000L * (1L << (attempt - 1)));
-            scheduler.schedule(() -> deliverWithRetry(eventId, reference, rawBody, attempt + 1), backoffMs, TimeUnit.MILLISECONDS);
+        if (scheduler.isShutdown()) {
+            return;
         }
+        long shift = Math.min(attempt - 1, 5);
+        long backoffMs = Math.min(30_000L, baseBackoffMs * (1L << shift));
+        scheduler.schedule(() -> deliverWithRetry(eventId, reference, rawBody, attempt + 1), backoffMs, TimeUnit.MILLISECONDS);
     }
 
     private static String escapeJson(String s) {

@@ -78,11 +78,11 @@ public class WebhookService {
             return new WebhookResult(400, Map.of("title", "Malformed JSON webhook body", "status", 400));
         }
 
-        String eventId = node.hasNonNull("eventId") ? node.get("eventId").asText() : "evt_" + SecurityUtils.randomHex(4);
-        String reference = node.hasNonNull("reference") ? node.get("reference").asText() : null;
-        String outcomeRaw = node.hasNonNull("outcome") ? node.get("outcome").asText() : "";
-        String debitRef = node.hasNonNull("debitRef") ? node.get("debitRef").asText() : null;
-        String merchantId = node.hasNonNull("merchantId") ? node.get("merchantId").asText() : null;
+        String eventId = node.hasNonNull("eventId") ? node.get("eventId").asString() : "evt_" + SecurityUtils.randomHex(4);
+        String reference = node.hasNonNull("reference") ? node.get("reference").asString() : null;
+        String outcomeRaw = node.hasNonNull("outcome") ? node.get("outcome").asString() : "";
+        String debitRef = node.hasNonNull("debitRef") ? node.get("debitRef").asString() : null;
+        String merchantId = node.hasNonNull("merchantId") ? node.get("merchantId").asString() : null;
         JsonNode amountNode = node.get("amountPaise");
 
         BankOutcome outcome;
@@ -114,24 +114,32 @@ public class WebhookService {
                 .param("now", Timestamp.from(now))
                 .update();
 
-            if (reference != null) {
-                jdbc.sql("UPDATE payments SET webhook_count = webhook_count + 1 WHERE id = :id")
-                    .param("id", reference)
+            var paymentOpt = reference == null
+                ? java.util.Optional.<PaymentService.PaymentRow>empty()
+                : payments.findByIdInternal(reference);
+            boolean merchantMismatch = paymentOpt.isPresent()
+                && merchantId != null
+                && !merchantId.equals(paymentOpt.get().merchantId());
+            boolean unknownPayment = paymentOpt.isEmpty() || merchantMismatch;
+
+            if (!unknownPayment) {
+                var p = paymentOpt.get();
+                jdbc.sql("UPDATE payments SET webhook_count = webhook_count + 1 WHERE id = :id AND merchant_id = :mid")
+                    .param("id", p.id())
+                    .param("mid", p.merchantId())
                     .update();
             }
 
             if (inserted == 0) {
-                if (reference != null) {
-                    payments.findByIdInternal(reference).ifPresent(p ->
-                        payments.insertHistory(p.id(), p.status(), p.status(), "WEBHOOK_DUPLICATE", "webhook",
-                            "Duplicate webhook ignored", "Event " + eventId + " already processed.", null, now)
-                    );
+                if (!unknownPayment) {
+                    var p = paymentOpt.get();
+                    payments.insertHistory(p.id(), p.status(), p.status(), "WEBHOOK_DUPLICATE", "webhook",
+                        "Duplicate webhook ignored", "Event " + eventId + " already processed.", null, now);
                 }
                 return new WebhookResult(200, Map.of("eventId", eventId, "disposition", "DUPLICATE"));
             }
 
-            var paymentOpt = reference == null ? java.util.Optional.<PaymentService.PaymentRow>empty() : payments.findByIdInternal(reference);
-            if (paymentOpt.isEmpty() || (merchantId != null && !merchantId.equals(paymentOpt.get().merchantId()))) {
+            if (unknownPayment) {
                 jdbc.sql("UPDATE webhook_events SET disposition = 'UNKNOWN_PAYMENT' WHERE event_id = :id")
                     .param("id", eventId)
                     .update();
@@ -139,8 +147,9 @@ public class WebhookService {
             }
 
             var payment = paymentOpt.get();
-            jdbc.sql("UPDATE payments SET verified_webhook_count = verified_webhook_count + 1 WHERE id = :id")
+            jdbc.sql("UPDATE payments SET verified_webhook_count = verified_webhook_count + 1 WHERE id = :id AND merchant_id = :mid")
                 .param("id", payment.id())
+                .param("mid", payment.merchantId())
                 .update();
             jdbc.sql("UPDATE webhook_events SET merchant_id = :mid WHERE event_id = :id")
                 .param("mid", payment.merchantId())
@@ -149,10 +158,11 @@ public class WebhookService {
 
             if (amountNode == null || !amountNode.isIntegralNumber() || amountNode.asLong() != payment.amountPaise()) {
                 String reason = "Webhook amount mismatch: expected " + payment.amountPaise() + " paise";
-                jdbc.sql("UPDATE payments SET needs_review = TRUE, review_reason = :reason, updated_at = :now WHERE id = :id")
+                jdbc.sql("UPDATE payments SET needs_review = TRUE, review_reason = :reason, updated_at = :now WHERE id = :id AND merchant_id = :mid")
                     .param("reason", reason)
                     .param("now", Timestamp.from(now))
                     .param("id", payment.id())
+                    .param("mid", payment.merchantId())
                     .update();
                 jdbc.sql("UPDATE webhook_events SET disposition = 'AMOUNT_MISMATCH' WHERE event_id = :id")
                     .param("id", eventId)
@@ -165,9 +175,13 @@ public class WebhookService {
             payments.insertHistory(payment.id(), payment.status(), payment.status(), "WEBHOOK_VERIFIED", "webhook",
                 "Webhook received, signature verified", "HMAC-SHA256 verified over raw bytes. Event " + eventId + " recorded.", null, now);
 
-            String disposition = payments.applyBankResultInTx(payment.id(), outcome, "webhook", debitRef, eventId);
+            // Reread and re-decide if conditional UPDATE changed 0 rows due to a concurrent status transition.
+            String disposition = null;
+            for (int attempt = 0; attempt < 5 && disposition == null; attempt++) {
+                disposition = payments.applyBankResultInTx(payment.id(), outcome, "webhook", debitRef, eventId);
+            }
             if (disposition == null) {
-                disposition = "DUPLICATE";
+                throw new IllegalStateException("Concurrent status update prevented applying webhook event " + eventId);
             }
             jdbc.sql("UPDATE webhook_events SET disposition = :disp WHERE event_id = :id")
                 .param("disp", disposition)

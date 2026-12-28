@@ -41,6 +41,9 @@ class PayLiteIntegrationTest {
     private static final ConcurrentHashMap<String, AtomicInteger> BANK_DEBIT_CALLS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> BANK_DEBITS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AtomicInteger> BANK_STATUS_CHECKS = new ConcurrentHashMap<>();
+    private static volatile CountDownLatch BANK_ENTERED_LATCH = new CountDownLatch(1);
+    private static volatile CountDownLatch BANK_HOLD_LATCH = new CountDownLatch(1);
+    private static volatile String HELD_REFERENCE = "";
     private static final HttpServer FAKE_BANK = startFakeBank();
 
     @Container
@@ -87,6 +90,16 @@ class PayLiteIntegrationTest {
                     if ("silent@paylite".equals(vpa)) {
                         BANK_DEBITS.putIfAbsent(ref, "APPROVED");
                         sendJson(exchange, 200, "{\"status\":\"TIMED_OUT\",\"debitRef\":\"bnk_silent\"}");
+                    } else if ("slow_race@paylite".equals(vpa)) {
+                        BANK_DEBITS.putIfAbsent(ref, "APPROVED");
+                        HELD_REFERENCE = ref;
+                        BANK_ENTERED_LATCH.countDown();
+                        try {
+                            BANK_HOLD_LATCH.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                        sendJson(exchange, 200, "{\"status\":\"APPROVED\",\"debitRef\":\"bnk_slow_race\"}");
                     } else if ("decline@paylite".equals(vpa)) {
                         BANK_DEBITS.putIfAbsent(ref, "DECLINED");
                         sendJson(exchange, 200, "{\"status\":\"DECLINED\",\"debitRef\":\"bnk_dec\"}");
@@ -259,26 +272,154 @@ class PayLiteIntegrationTest {
         String pid = extractField(r.body(), "id");
         String body = "{\"eventId\":\"evt_same\",\"reference\":\"" + pid + "\",\"outcome\":\"APPROVED\",\"amountPaise\":70000,\"merchantId\":\"" + merchantId + "\"}";
         String ts = String.valueOf(Instant.now().getEpochSecond());
+        String staleTs = String.valueOf(Instant.now().getEpochSecond() - 600L);
 
-        // T6: bad signature -> 401
+        // T6: bad signature and stale timestamp (>5 min) -> 401 and status stays PENDING
         assertEquals(401, postWebhook(ts, "00".repeat(32), body).statusCode());
+        String staleSig = SecurityUtils.hmacSha256Hex(staleTs + "." + body, WEBHOOK_SECRET);
+        assertEquals(401, postWebhook(staleTs, staleSig, body).statusCode());
+        assertEquals("PENDING", payments.findForMerchant(merchantId, pid).orElseThrow().status().name());
 
-        // T7: same event 5x -> 1 APPLIED, 4 DUPLICATE
-        String sig = SecurityUtils.hmacSha256Hex(ts + "." + body, WEBHOOK_SECRET);
+        // T8 (isolation): wrong merchantId does NOT mutate real merchant payment or history
+        String wrongMidBody = "{\"eventId\":\"evt_wrong_mid\",\"reference\":\"" + pid + "\",\"outcome\":\"APPROVED\",\"amountPaise\":70000,\"merchantId\":\"mrc_other_fake\"}";
+        String wrongMidSig = SecurityUtils.hmacSha256Hex(ts + "." + wrongMidBody, WEBHOOK_SECRET);
+        var wrongMidResp = postWebhook(ts, wrongMidSig, wrongMidBody);
+        assertEquals(200, wrongMidResp.statusCode());
+        assertTrue(wrongMidResp.body().contains("\"disposition\":\"UNKNOWN_PAYMENT\""));
+        assertEquals(0, payments.findForMerchant(merchantId, pid).orElseThrow().webhookCount());
+
+        // T8 (unknown payment): recorded with no failure
+        String unknownBody = "{\"eventId\":\"evt_unknown_pay\",\"reference\":\"pay_does_not_exist\",\"outcome\":\"APPROVED\",\"amountPaise\":70000,\"merchantId\":\"" + merchantId + "\"}";
+        String unknownSig = SecurityUtils.hmacSha256Hex(ts + "." + unknownBody, WEBHOOK_SECRET);
+        var unknownResp = postWebhook(ts, unknownSig, unknownBody);
+        assertEquals(200, unknownResp.statusCode());
+        assertTrue(unknownResp.body().contains("\"disposition\":\"UNKNOWN_PAYMENT\""));
+
+        // T8 (wrong amount): changes no status and flags for review
+        String badAmtBody = "{\"eventId\":\"evt_bad_amt\",\"reference\":\"" + pid + "\",\"outcome\":\"APPROVED\",\"amountPaise\":99900,\"merchantId\":\"" + merchantId + "\"}";
+        String badAmtSig = SecurityUtils.hmacSha256Hex(ts + "." + badAmtBody, WEBHOOK_SECRET);
+        var badAmtResp = postWebhook(ts, badAmtSig, badAmtBody);
+        assertEquals(200, badAmtResp.statusCode());
+        assertTrue(badAmtResp.body().contains("\"disposition\":\"AMOUNT_MISMATCH\""));
+        var afterBadAmt = payments.findForMerchant(merchantId, pid).orElseThrow();
+        assertEquals("PENDING", afterBadAmt.status().name());
+        assertTrue(afterBadAmt.needsReview());
+
+        // T7: same eventId 5x signed afresh -> 1 APPLIED, 4 DUPLICATE, 1 transition to SUCCEEDED
+        int applied = 0;
+        int duplicate = 0;
         for (int i = 0; i < 5; i++) {
-            assertEquals(200, postWebhook(ts, sig, body).statusCode());
+            String freshTs = String.valueOf(Instant.now().getEpochSecond());
+            String freshSig = SecurityUtils.hmacSha256Hex(freshTs + "." + body, WEBHOOK_SECRET);
+            var whResp = postWebhook(freshTs, freshSig, body);
+            assertEquals(200, whResp.statusCode());
+            if (whResp.body().contains("\"disposition\":\"APPLIED\"")) applied++;
+            if (whResp.body().contains("\"disposition\":\"DUPLICATE\"")) duplicate++;
         }
-        long succeededRows = jdbc.sql("SELECT COUNT(*) FROM payment_status_history WHERE payment_id = :id AND to_status = 'SUCCEEDED'")
+        assertEquals(1, applied);
+        assertEquals(4, duplicate);
+        long succeededTransitions = jdbc.sql("SELECT COUNT(*) FROM payment_status_history WHERE payment_id = :id AND from_status = 'PENDING' AND to_status = 'SUCCEEDED'")
             .param("id", pid).query(Long.class).single();
-        assertEquals(1L, succeededRows);
+        assertEquals(1L, succeededTransitions);
+        long duplicateAuditRows = jdbc.sql("SELECT COUNT(*) FROM payment_status_history WHERE payment_id = :id AND event = 'WEBHOOK_DUPLICATE'")
+            .param("id", pid).query(Long.class).single();
+        assertEquals(4L, duplicateAuditRows);
 
         // T8: contradiction keeps SUCCEEDED and flags needs_review
         String flip = "{\"eventId\":\"evt_flip\",\"reference\":\"" + pid + "\",\"outcome\":\"DECLINED\",\"amountPaise\":70000,\"merchantId\":\"" + merchantId + "\"}";
         String flipSig = SecurityUtils.hmacSha256Hex(ts + "." + flip, WEBHOOK_SECRET);
-        assertEquals(200, postWebhook(ts, flipSig, flip).statusCode());
+        var flipResp = postWebhook(ts, flipSig, flip);
+        assertEquals(200, flipResp.statusCode());
+        assertTrue(flipResp.body().contains("\"disposition\":\"CONTRADICTION\""));
         var detail = payments.findForMerchant(merchantId, pid).orElseThrow();
         assertEquals("SUCCEEDED", detail.status().name());
         assertTrue(detail.needsReview());
+    }
+
+    @Test
+    void t9WebhookArrivesBeforeBankResponseAnd200ConcurrentRaces() throws Exception {
+        // Part A: Force signed webhook to arrive BEFORE the bank HTTP response completes
+        BANK_ENTERED_LATCH = new CountDownLatch(1);
+        BANK_HOLD_LATCH = new CountDownLatch(1);
+        HELD_REFERENCE = "";
+        ExecutorService single = Executors.newFixedThreadPool(1);
+        try {
+            var createFuture = single.submit(() ->
+                postPayment(apiKey, "t9-first", "{\"amountPaise\":49900,\"currency\":\"INR\",\"orderId\":\"ORD-T9-FIRST\",\"payerVpa\":\"slow_race@paylite\"}")
+            );
+            assertTrue(BANK_ENTERED_LATCH.await(5, TimeUnit.SECONDS), "Bank should receive debit request");
+            String heldPid = HELD_REFERENCE;
+            assertFalse(heldPid.isBlank());
+
+            String whBody = "{\"eventId\":\"evt_t9_first\",\"reference\":\"" + heldPid + "\",\"outcome\":\"APPROVED\",\"amountPaise\":49900,\"merchantId\":\"" + merchantId + "\"}";
+            String ts = String.valueOf(Instant.now().getEpochSecond());
+            String sig = SecurityUtils.hmacSha256Hex(ts + "." + whBody, WEBHOOK_SECRET);
+            var whResp = postWebhook(ts, sig, whBody);
+            assertEquals(200, whResp.statusCode());
+            assertTrue(whResp.body().contains("\"disposition\":\"APPLIED\""));
+
+            BANK_HOLD_LATCH.countDown();
+            var createResp = createFuture.get(10, TimeUnit.SECONDS);
+            assertEquals(201, createResp.statusCode());
+            var p = payments.findForMerchant(merchantId, heldPid).orElseThrow();
+            assertEquals("SUCCEEDED", p.status().name());
+            assertFalse(p.needsReview());
+            long transitions = jdbc.sql("SELECT COUNT(*) FROM payment_status_history WHERE payment_id = :id AND from_status = 'PENDING' AND to_status = 'SUCCEEDED'")
+                .param("id", heldPid).query(Long.class).single();
+            assertEquals(1L, transitions);
+            assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(heldPid, new AtomicInteger()).get());
+        } finally {
+            BANK_HOLD_LATCH.countDown();
+            single.shutdownNow();
+        }
+
+        // Part B: Race webhook and bank response 200 times concurrently
+        ExecutorService racers = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 200; i++) {
+                final int idx = i;
+                String orderId = "ORD-T9-R-" + idx;
+                var r = postPayment(apiKey, "t9-r-" + idx, "{\"amountPaise\":49900,\"currency\":\"INR\",\"orderId\":\"" + orderId + "\",\"payerVpa\":\"silent@paylite\"}");
+                String pid = extractField(r.body(), "id");
+                String whBody = "{\"eventId\":\"evt_t9_r_" + idx + "\",\"reference\":\"" + pid + "\",\"outcome\":\"APPROVED\",\"amountPaise\":49900,\"merchantId\":\"" + merchantId + "\"}";
+                String ts = String.valueOf(Instant.now().getEpochSecond());
+                String sig = SecurityUtils.hmacSha256Hex(ts + "." + whBody, WEBHOOK_SECRET);
+                CountDownLatch gate = new CountDownLatch(1);
+                var fWh = racers.submit(() -> { gate.await(); return postWebhook(ts, sig, whBody); });
+                var fResp = racers.submit(() -> { gate.await(); return payments.applyBankResult(pid, in.paylite.api.domain.BankOutcome.APPROVED, "bank_response", "bnk_r_" + idx, null); });
+                gate.countDown();
+                assertEquals(200, fWh.get(10, TimeUnit.SECONDS).statusCode());
+                fResp.get(10, TimeUnit.SECONDS);
+
+                var p = payments.findForMerchant(merchantId, pid).orElseThrow();
+                assertEquals("SUCCEEDED", p.status().name());
+                assertFalse(p.needsReview());
+                long transitions = jdbc.sql("SELECT COUNT(*) FROM payment_status_history WHERE payment_id = :id AND from_status = 'PENDING' AND to_status = 'SUCCEEDED'")
+                    .param("id", pid).query(Long.class).single();
+                assertEquals(1L, transitions, "Expected exactly 1 transition on race #" + idx);
+            }
+
+            // Part C: Contradictory race (DECLINED bank response vs APPROVED webhook) must ALWAYS flag review
+            var rc = postPayment(apiKey, "t9-contra", "{\"amountPaise\":49900,\"currency\":\"INR\",\"orderId\":\"ORD-T9-CONTRA\",\"payerVpa\":\"silent@paylite\"}");
+            String cPid = extractField(rc.body(), "id");
+            String cWhBody = "{\"eventId\":\"evt_t9_contra\",\"reference\":\"" + cPid + "\",\"outcome\":\"APPROVED\",\"amountPaise\":49900,\"merchantId\":\"" + merchantId + "\"}";
+            String cTs = String.valueOf(Instant.now().getEpochSecond());
+            String cSig = SecurityUtils.hmacSha256Hex(cTs + "." + cWhBody, WEBHOOK_SECRET);
+            CountDownLatch cGate = new CountDownLatch(1);
+            var cfWh = racers.submit(() -> { cGate.await(); return postWebhook(cTs, cSig, cWhBody); });
+            var cfResp = racers.submit(() -> { cGate.await(); return payments.applyBankResult(cPid, in.paylite.api.domain.BankOutcome.DECLINED, "bank_response", "bnk_dec", null); });
+            cGate.countDown();
+            assertEquals(200, cfWh.get(10, TimeUnit.SECONDS).statusCode());
+            cfResp.get(10, TimeUnit.SECONDS);
+
+            var cp = payments.findForMerchant(merchantId, cPid).orElseThrow();
+            assertTrue(cp.needsReview(), "Contradictory race must always flag needs_review");
+            long cTransitions = jdbc.sql("SELECT COUNT(*) FROM payment_status_history WHERE payment_id = :id AND from_status = 'PENDING' AND to_status IN ('SUCCEEDED', 'FAILED')")
+                .param("id", cPid).query(Long.class).single();
+            assertEquals(1L, cTransitions);
+        } finally {
+            racers.shutdownNow();
+        }
     }
 
     @Test
