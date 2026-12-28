@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ExternalLink } from 'lucide-react';
+import { AlertTriangle, ExternalLink, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
 import type { PaymentLink } from '../core/types';
 import { formatINR, parseRupeesToPaise } from '../core/money';
+import { isValidOrderId } from '../core/validation';
 import { LinkStateBadge } from '../components/StatusBadge';
 import { CopyButton } from '../components/CopyButton';
 import { QrCodeBox } from '../components/QrCodeBox';
@@ -10,6 +11,7 @@ import { QrCodeBox } from '../components/QrCodeBox';
 export function PaymentLinksView({ onOpenCheckout }: { onOpenCheckout: (token: string) => void }) {
   const [links, setLinks] = useState<PaymentLink[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [orderId, setOrderId] = useState('');
   const [amountInput, setAmountInput] = useState('499.00');
   const [expiresHours, setExpiresHours] = useState('24');
@@ -20,21 +22,21 @@ export function PaymentLinksView({ onOpenCheckout }: { onOpenCheckout: (token: s
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await api.listLinks();
       setLinks(res.links);
-      if (res.links.length > 0 && !latestLink) {
-        setLatestLink(res.links[0]);
-      }
+      setLatestLink((prev) => prev ?? res.links[0] ?? null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Could not load payment links.');
     } finally {
       setLoading(false);
     }
-  }, [latestLink]);
+  }, []);
 
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,8 +44,8 @@ export function PaymentLinksView({ onOpenCheckout }: { onOpenCheckout: (token: s
     setAmountError(null);
 
     const trimmedOrder = orderId.trim();
-    if (trimmedOrder.length < 3) {
-      setOrderError('Enter an order ID (at least 3 characters).');
+    if (!isValidOrderId(trimmedOrder)) {
+      setOrderError('Order ID must be 3–64 letters, numbers, hyphens, or underscores.');
       return;
     }
 
@@ -226,10 +228,34 @@ export function PaymentLinksView({ onOpenCheckout }: { onOpenCheckout: (token: s
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EAEDF5] text-sm">
-                {loading && links.length === 0 ? (
+                {loadError ? (
+                  <tr>
+                    <td colSpan={5} className="p-8 text-center">
+                      <AlertTriangle className="mx-auto h-6 w-6 text-[#B91C1C]" />
+                      <p className="mt-2 text-sm font-semibold text-[#0F172A]">{loadError}</p>
+                      <button
+                        type="button"
+                        onClick={() => void load()}
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[#DDE3F0] bg-white px-3.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F4F2FA] cursor-pointer"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Reload
+                      </button>
+                    </td>
+                  </tr>
+                ) : loading && links.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="p-6 text-center text-xs text-[#64748B]">
                       Loading links…
+                    </td>
+                  </tr>
+                ) : links.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="p-10 text-center">
+                      <p className="text-sm font-semibold text-[#0F172A]">No payment links yet</p>
+                      <p className="mt-1 text-xs text-[#64748B]">
+                        Use the New link form above to create your first double-click-safe checkout link.
+                      </p>
                     </td>
                   </tr>
                 ) : (

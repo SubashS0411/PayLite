@@ -14,6 +14,7 @@ import type { CheckoutView as CheckoutState } from '../core/types';
 import { formatINR } from '../core/money';
 import { DEFAULT_CHECKOUT_ACCENT, getAccessibleButtonPalette } from '../core/theme';
 import { ShieldMedallion } from '../components/BrandMark';
+import { TestModeBanner } from '../components/TestModeBanner';
 
 export function CheckoutView({
   token,
@@ -45,13 +46,36 @@ export function CheckoutView({
     void load();
   }, [load]);
 
-  // Live polling while checking with bank (PENDING)
+  // Live polling with progressive backoff while checking with bank (PENDING)
   useEffect(() => {
     if (view?.state !== 'PENDING') return;
-    const interval = window.setInterval(() => {
-      void api.getCheckout(token).then(setView).catch(() => {});
-    }, 1500);
-    return () => window.clearInterval(interval);
+    let cancelled = false;
+    let timerId: number | undefined;
+    const delays = [1500, 2500, 4000, 6000, 10000];
+    let attempt = 0;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delay = delays[Math.min(attempt, delays.length - 1)];
+      attempt += 1;
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        try {
+          const next = await api.getCheckout(token);
+          if (!cancelled) setView(next);
+        } catch {
+          // Keep polling quietly — a transient network issue is never a payment failure
+        } finally {
+          if (!cancelled) scheduleNext();
+        }
+      }, delay);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
   }, [view?.state, token]);
 
   const handlePay = async (e: React.FormEvent) => {
@@ -120,6 +144,7 @@ export function CheckoutView({
 
   return (
     <div className="min-h-screen flex flex-col">
+      <TestModeBanner />
       <div className="flex-1 flex flex-col items-center justify-center px-4 py-10">
         <div className="w-full max-w-[390px] space-y-6">
           {loading ? (

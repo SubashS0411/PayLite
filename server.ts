@@ -6,11 +6,45 @@ import type { Request, Response, NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { DEMO_MERCHANT_ID, PayLiteEngine } from './server/engine.ts';
 import { buildCsvFilename, buildReconciliationCsv } from './src/core/csv.ts';
+import { maskPayerVpa } from './src/core/validation.ts';
 import type { ProofScenarioId, SimulatorConfig } from './src/core/types.ts';
 
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
+const IS_DEMO_PROFILE = (process.env.PAYLITE_PROFILE || 'demo').toLowerCase() === 'demo';
 const SESSION_COOKIE = 'paylite_session';
 const LOGGED_OUT_COOKIE = 'paylite_logged_out';
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const RATE_LIMIT_BURST = 250;
+const RATE_LIMIT_REFILL_PER_SEC = 50;
+
+const apiKeyBuckets = new Map<string, { tokens: number; lastMs: number }>();
+
+function consumeApiKeyToken(apiKeyHash: string): boolean {
+  const now = Date.now();
+  const bucket = apiKeyBuckets.get(apiKeyHash) ?? { tokens: RATE_LIMIT_BURST, lastMs: now };
+  const elapsedSec = Math.max(0, (now - bucket.lastMs) / 1000);
+  bucket.tokens = Math.min(RATE_LIMIT_BURST, bucket.tokens + elapsedSec * RATE_LIMIT_REFILL_PER_SEC);
+  bucket.lastMs = now;
+  if (bucket.tokens < 1) {
+    apiKeyBuckets.set(apiKeyHash, bucket);
+    return false;
+  }
+  bucket.tokens -= 1;
+  apiKeyBuckets.set(apiKeyHash, bucket);
+  return true;
+}
+
+function logStructured(event: string, fields: Record<string, unknown>): void {
+  console.log(JSON.stringify({ at: new Date().toISOString(), event, ...fields }));
+}
+
+function sendProblem(
+  res: Response,
+  status: number,
+  body: Record<string, unknown>,
+): void {
+  res.status(status).type('application/problem+json').json(body);
+}
 
 const engine = new PayLiteEngine();
 engine.startWorker();
@@ -18,7 +52,7 @@ engine.startWorker();
 const app = express();
 app.disable('x-powered-by');
 
-// Parse cookies without external dependency
+// Parse cookies safely without crashing on malformed encodings
 function parseCookies(req: Request): Record<string, string> {
   const header = req.headers.cookie;
   const result: Record<string, string> = {};
@@ -27,8 +61,12 @@ function parseCookies(req: Request): Record<string, string> {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
-    const val = decodeURIComponent(part.slice(idx + 1).trim());
-    result[key] = val;
+    const rawVal = part.slice(idx + 1).trim();
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
   }
   return result;
 }
@@ -43,8 +81,13 @@ function verifySessionToken(token: string | undefined): string | null {
   if (!token) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
-  const [merchantId, ts, providedSig] = parts;
-  const payload = `${merchantId}.${ts}`;
+  const [merchantId, tsStr, providedSig] = parts;
+  if (!/^\d+$/.test(tsStr)) return null;
+  const issuedAt = Number(tsStr);
+  if (!Number.isSafeInteger(issuedAt) || Date.now() - issuedAt > SESSION_MAX_AGE_MS || issuedAt - Date.now() > 60_000) {
+    return null;
+  }
+  const payload = `${merchantId}.${tsStr}`;
   const expectedSig = crypto.createHmac('sha256', engine.sessionSecret).update(payload).digest('hex');
   const a = Buffer.from(providedSig, 'utf8');
   const b = Buffer.from(expectedSig, 'utf8');
@@ -57,17 +100,31 @@ function getCsrfToken(merchantId: string): string {
   return crypto.createHmac('sha256', engine.sessionSecret).update(`csrf:${merchantId}`).digest('hex').slice(0, 24);
 }
 
-function setSessionCookie(res: Response, merchantId: string): void {
+function verifyCsrfToken(merchantId: string, provided: string | undefined): boolean {
+  if (!provided) return false;
+  const expected = getCsrfToken(merchantId);
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function isSecureRequest(req: Request): boolean {
+  return req.secure || req.headers['x-forwarded-proto'] === 'https';
+}
+
+function setSessionCookie(res: Response, merchantId: string, req?: Request): void {
+  const secureFlag = req && isSecureRequest(req) ? '; Secure' : '';
   res.setHeader('Set-Cookie', [
-    `${SESSION_COOKIE}=${encodeURIComponent(signSessionToken(merchantId))}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800`,
-    `${LOGGED_OUT_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0`,
+    `${SESSION_COOKIE}=${encodeURIComponent(signSessionToken(merchantId))}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${secureFlag}`,
+    `${LOGGED_OUT_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0${secureFlag}`,
   ]);
 }
 
-function clearSessionCookie(res: Response): void {
+function clearSessionCookie(res: Response, req?: Request): void {
+  const secureFlag = req && isSecureRequest(req) ? '; Secure' : '';
   res.setHeader('Set-Cookie', [
-    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
-    `${LOGGED_OUT_COOKIE}=1; Path=/; SameSite=Lax; Max-Age=604800`,
+    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
+    `${LOGGED_OUT_COOKIE}=1; Path=/; SameSite=Lax; Max-Age=604800${secureFlag}`,
   ]);
 }
 
@@ -75,8 +132,8 @@ function resolveConsoleMerchantId(req: Request, res: Response, autoDemo = true):
   const cookies = parseCookies(req);
   const fromCookie = verifySessionToken(cookies[SESSION_COOKIE]);
   if (fromCookie) return fromCookie;
-  if (autoDemo && cookies[LOGGED_OUT_COOKIE] !== '1') {
-    setSessionCookie(res, DEMO_MERCHANT_ID);
+  if (autoDemo && IS_DEMO_PROFILE && cookies[LOGGED_OUT_COOKIE] !== '1') {
+    setSessionCookie(res, DEMO_MERCHANT_ID, req);
     return DEMO_MERCHANT_ID;
   }
   return null;
@@ -101,11 +158,32 @@ app.post(
   },
 );
 
-app.use(express.json({ limit: '512kb' }));
+app.use(
+  express.json({
+    limit: '512kb',
+    verify: (req: Request & { rawJsonBody?: string }, _res: Response, buf: Buffer) => {
+      req.rawJsonBody = buf.toString('utf8');
+    },
+  }),
+);
+
+// Return RFC 7807 problem+json for malformed JSON bodies
+app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+    sendProblem(res, 400, {
+      type: 'https://paylite.test/errors/malformed-json',
+      title: 'Malformed JSON body',
+      status: 400,
+      detail: 'Request body must be valid JSON.',
+    });
+    return;
+  }
+  next(err);
+});
 
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, mode: 'demo', currency: 'INR' });
+  res.json({ ok: true, mode: IS_DEMO_PROFILE ? 'demo' : 'prod', currency: 'INR' });
 });
 
 // ---------------- Merchant Server API (/api/payments) ----------------
@@ -113,7 +191,7 @@ function requireApiKey(req: Request, res: Response, next: NextFunction): void {
   const apiKey = req.header('X-API-Key');
   const merchant = engine.resolveMerchantByApiKey(apiKey);
   if (!merchant) {
-    res.status(401).json({
+    sendProblem(res, 401, {
       type: 'https://paylite.test/errors/unauthorized',
       title: 'Invalid or revoked API key',
       status: 401,
@@ -121,11 +199,31 @@ function requireApiKey(req: Request, res: Response, next: NextFunction): void {
     });
     return;
   }
+  const keyHash = crypto.createHash('sha256').update(apiKey!.trim()).digest('hex');
+  if (!consumeApiKeyToken(keyHash)) {
+    sendProblem(res, 429, {
+      type: 'https://paylite.test/errors/rate-limited',
+      title: 'Too many requests',
+      status: 429,
+      detail: 'Rate limit exceeded for this API key. Retry shortly.',
+    });
+    return;
+  }
   (req as Request & { merchantId: string }).merchantId = merchant.id;
   next();
 }
 
-app.post('/api/payments', requireApiKey, async (req: Request, res: Response) => {
+app.post('/api/payments', requireApiKey, async (req: Request & { rawJsonBody?: string }, res: Response) => {
+  // Reject JSON decimals/exponents for amountPaise even when mathematically integer (e.g. 100.0)
+  if (req.rawJsonBody && /"amountPaise"\s*:\s*-?\d+(?:\.\d+|[eE][+-]?\d+)/.test(req.rawJsonBody)) {
+    sendProblem(res, 400, {
+      type: 'https://paylite.test/errors/invalid-amount',
+      title: 'Invalid payment amount',
+      status: 400,
+      detail: 'amountPaise must be a whole integer with no decimals.',
+    });
+    return;
+  }
   const merchantId = (req as Request & { merchantId: string }).merchantId;
   const idempotencyKey = req.header('Idempotency-Key');
   const result = await engine.createPayment({
@@ -136,11 +234,22 @@ app.post('/api/payments', requireApiKey, async (req: Request, res: Response) => 
     orderId: req.body?.orderId,
     payerVpa: req.body?.payerVpa,
     note: typeof req.body?.note === 'string' ? req.body.note : undefined,
-    fastProofMode: String(idempotencyKey ?? '').startsWith('proof-'),
   });
   if (result.replayed) {
     res.setHeader('Idempotent-Replayed', 'true');
   }
+  if (result.httpStatus >= 400) {
+    sendProblem(res, result.httpStatus, result.body);
+    return;
+  }
+  logStructured('payment_request', {
+    paymentId: result.body.id ?? null,
+    merchantId,
+    status: result.body.status ?? null,
+    httpStatus: result.httpStatus,
+    replayed: result.replayed,
+    payerVpa: typeof result.body.payerVpa === 'string' ? maskPayerVpa(result.body.payerVpa) : null,
+  });
   res.status(result.httpStatus).json(result.body);
 });
 
@@ -157,7 +266,12 @@ app.get('/api/payments/:id', requireApiKey, (req: Request, res: Response) => {
   const merchantId = (req as Request & { merchantId: string }).merchantId;
   const detail = engine.getPaymentDetail(merchantId, req.params.id);
   if (!detail) {
-    res.status(404).json({ title: 'Payment not found', status: 404 });
+    sendProblem(res, 404, {
+      type: 'https://paylite.test/errors/not-found',
+      title: 'Payment not found',
+      status: 404,
+      detail: 'No payment exists with this ID for the authenticated merchant.',
+    });
     return;
   }
   res.json(detail);
@@ -184,7 +298,7 @@ app.get('/api/console/session', (req: Request, res: Response) => {
     merchant: { id: m.id, name: m.name, email: m.email, createdAt: m.createdAt },
     userName: m.userName,
     needsReviewCount,
-    isDemo: true,
+    isDemo: IS_DEMO_PROFILE,
     csrfToken: getCsrfToken(merchantId),
   });
 });
@@ -197,26 +311,30 @@ app.post('/api/console/login', (req: Request, res: Response) => {
     res.status(401).json({ error: 'Invalid email or password.' });
     return;
   }
-  setSessionCookie(res, merchant.id);
+  setSessionCookie(res, merchant.id, req);
   res.json({
     authenticated: true,
     merchant: { id: merchant.id, name: merchant.name, email: merchant.email, createdAt: merchant.createdAt },
     userName: merchant.userName,
     needsReviewCount: engine.listReviewCases(merchant.id).length,
-    isDemo: true,
+    isDemo: IS_DEMO_PROFILE,
     csrfToken: getCsrfToken(merchant.id),
   });
 });
 
-app.post('/api/console/demo-login', (_req: Request, res: Response) => {
+app.post('/api/console/demo-login', (req: Request, res: Response) => {
+  if (!IS_DEMO_PROFILE) {
+    sendProblem(res, 404, { title: 'Not found', status: 404, detail: 'Demo login is disabled outside the demo profile.' });
+    return;
+  }
   const demo = engine.getDemoMerchant();
-  setSessionCookie(res, demo.id);
+  setSessionCookie(res, demo.id, req);
   res.json({
     authenticated: true,
     merchant: { id: demo.id, name: demo.name, email: demo.email, createdAt: demo.createdAt },
     userName: demo.userName,
     needsReviewCount: engine.listReviewCases(demo.id).length,
-    isDemo: true,
+    isDemo: IS_DEMO_PROFILE,
     csrfToken: getCsrfToken(demo.id),
   });
 });
@@ -231,7 +349,7 @@ app.post('/api/console/signup', (req: Request, res: Response) => {
     res.status(created.status).json({ error: created.error });
     return;
   }
-  setSessionCookie(res, created.merchant.id);
+  setSessionCookie(res, created.merchant.id, req);
   res.status(201).json({
     merchant: {
       id: created.merchant.id,
@@ -245,8 +363,19 @@ app.post('/api/console/signup', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/console/logout', (_req: Request, res: Response) => {
-  clearSessionCookie(res);
+app.post('/api/console/logout', (req: Request, res: Response) => {
+  const cookies = parseCookies(req);
+  const merchantId = verifySessionToken(cookies[SESSION_COOKIE]);
+  if (merchantId && !verifyCsrfToken(merchantId, req.header('X-CSRF-Token'))) {
+    sendProblem(res, 403, {
+      type: 'https://paylite.test/errors/csrf-invalid',
+      title: 'Invalid CSRF token',
+      status: 403,
+      detail: 'Missing or invalid X-CSRF-Token header.',
+    });
+    return;
+  }
+  clearSessionCookie(res, req);
   res.json({ ok: true });
 });
 
@@ -255,6 +384,17 @@ function requireConsoleSession(req: Request, res: Response, next: NextFunction):
   if (!merchantId) {
     res.status(401).json({ error: 'Please sign in to continue.' });
     return;
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    if (!verifyCsrfToken(merchantId, req.header('X-CSRF-Token'))) {
+      sendProblem(res, 403, {
+        type: 'https://paylite.test/errors/csrf-invalid',
+        title: 'Invalid CSRF token',
+        status: 403,
+        detail: 'Missing or invalid X-CSRF-Token header.',
+      });
+      return;
+    }
   }
   (req as Request & { merchantId: string }).merchantId = merchantId;
   next();
@@ -447,6 +587,19 @@ app.post('/api/checkout/:token/retry', (req: Request, res: Response) => {
 });
 
 // ---------------- Demo Controls (Bank Simulator & Proof Lab) ----------------
+app.use('/api/demo', (_req: Request, res: Response, next: NextFunction) => {
+  if (!IS_DEMO_PROFILE) {
+    sendProblem(res, 404, {
+      type: 'https://paylite.test/errors/not-found',
+      title: 'Demo endpoint disabled',
+      status: 404,
+      detail: 'Demo controls are available only when PAYLITE_PROFILE=demo.',
+    });
+    return;
+  }
+  next();
+});
+
 app.get('/api/demo/simulator', (_req: Request, res: Response) => {
   res.json(engine.getSimulatorConfig());
 });
@@ -510,7 +663,16 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        sendProblem(res, 404, {
+          type: 'https://paylite.test/errors/not-found',
+          title: 'API endpoint not found',
+          status: 404,
+          detail: `No route matches ${req.method} ${req.path}.`,
+        });
+        return;
+      }
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);

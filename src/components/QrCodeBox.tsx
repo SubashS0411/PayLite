@@ -2,24 +2,23 @@ import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 
 export function QrCodeBox({ value, size = 148 }: { value: string; size?: number }) {
-  const [svgMarkup, setSvgMarkup] = useState<string>('');
+  const [dataUrl, setDataUrl] = useState<string>('');
 
   useEffect(() => {
     let active = true;
-    QRCode.toString(value, {
-      type: 'svg',
-      width: size,
+    QRCode.toDataURL(value, {
+      width: size * 2,
       margin: 1,
       color: {
         dark: '#0F172A',
         light: '#FFFFFF',
       },
     })
-      .then((svg) => {
-        if (active) setSvgMarkup(svg);
+      .then((url) => {
+        if (active) setDataUrl(url);
       })
       .catch(() => {
-        if (active) setSvgMarkup('');
+        if (active) setDataUrl('');
       });
     return () => {
       active = false;
@@ -32,10 +31,13 @@ export function QrCodeBox({ value, size = 148 }: { value: string; size?: number 
       style={{ width: size + 20, height: size + 20 }}
       aria-label={`QR code for ${value}`}
     >
-      {svgMarkup ? (
-        <div
-          className="h-full w-full [&>svg]:h-full [&>svg]:w-full"
-          dangerouslySetInnerHTML={{ __html: svgMarkup }}
+      {dataUrl ? (
+        <img
+          src={dataUrl}
+          alt={`QR code for ${value}`}
+          width={size}
+          height={size}
+          className="h-full w-full rounded-sm"
         />
       ) : (
         <div className="h-full w-full rounded-md bg-[#F4F2FA]" />

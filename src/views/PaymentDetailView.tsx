@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ArrowLeft, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
 import { api } from '../api/client';
 import type { PaymentDetailResponse } from '../core/types';
 import { formatINR } from '../core/money';
@@ -80,7 +80,7 @@ export function PaymentDetailView({
     );
   }
 
-  const { payment, history } = data;
+  const { payment, history, webhooks } = data;
 
   return (
     <div className="space-y-5">
@@ -246,6 +246,70 @@ export function PaymentDetailView({
           </dl>
         </aside>
       </div>
+
+      {/* Webhook Deliveries with Signature Result */}
+      <section className="paylite-card overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#EEF1F8] flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-[#0F172A]">Webhook deliveries</h2>
+          <span className="text-xs text-[#64748B] money-tabular">
+            {webhooks.length} {webhooks.length === 1 ? 'event' : 'events'}
+          </span>
+        </div>
+        {webhooks.length === 0 ? (
+          <p className="px-6 py-6 text-xs text-[#64748B]">
+            No bank webhooks have been recorded for this payment yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-[#EDE8F5]/75 border-b border-[#DDE3F0] text-xs font-medium text-[#475569]">
+                  <th className="py-2.5 pl-6 pr-3">Event ID</th>
+                  <th className="py-2.5 px-3">Outcome</th>
+                  <th className="py-2.5 px-3">Signature</th>
+                  <th className="py-2.5 px-3">Disposition</th>
+                  <th className="py-2.5 pl-3 pr-6 text-right">Received</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EAEDF5] text-xs">
+                {webhooks.map((w) => (
+                  <tr key={w.eventId}>
+                    <td className="py-3 pl-6 pr-3 font-mono text-[#0F172A] whitespace-nowrap">
+                      {w.eventId}
+                    </td>
+                    <td className="py-3 px-3 text-[#334155] whitespace-nowrap">
+                      {w.outcome ?? '—'}
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      {w.signatureStatus === 'VERIFIED' ? (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#15803D]">
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Verified
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#B91C1C]">
+                          <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          Rejected
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 font-medium text-[#334155] whitespace-nowrap">
+                      {w.disposition.replaceAll('_', ' ')}
+                    </td>
+                    <td className="py-3 pl-3 pr-6 text-right text-[#64748B] money-tabular whitespace-nowrap">
+                      {new Date(w.receivedAt).toLocaleTimeString('en-IN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

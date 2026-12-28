@@ -122,17 +122,25 @@ export function verifyWebhookSignature(
   secret: string,
   nowMs = Date.now(),
 ): { ok: true } | { ok: false; reason: 'BAD_SIGNATURE' | 'STALE_TIMESTAMP' } {
-  const ts = Number.parseInt(timestampHeader, 10);
-  if (!Number.isFinite(ts)) {
+  const trimmedTs = timestampHeader.trim();
+  if (!/^\d+$/.test(trimmedTs)) {
+    return { ok: false, reason: 'STALE_TIMESTAMP' };
+  }
+  const ts = Number(trimmedTs);
+  if (!Number.isSafeInteger(ts)) {
     return { ok: false, reason: 'STALE_TIMESTAMP' };
   }
   const ageMs = Math.abs(nowMs - ts * 1000);
   if (ageMs > 5 * 60 * 1000) {
     return { ok: false, reason: 'STALE_TIMESTAMP' };
   }
-  const expectedHex = signWebhookBody(rawBody, timestampHeader, secret);
-  const providedBuf = Buffer.from(signatureHeader, 'utf8');
-  const expectedBuf = Buffer.from(expectedHex, 'utf8');
+  const trimmedSig = signatureHeader.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(trimmedSig)) {
+    return { ok: false, reason: 'BAD_SIGNATURE' };
+  }
+  const expectedHex = signWebhookBody(rawBody, trimmedTs, secret).toLowerCase();
+  const providedBuf = Buffer.from(trimmedSig, 'hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
   if (providedBuf.length !== expectedBuf.length) {
     return { ok: false, reason: 'BAD_SIGNATURE' };
   }
@@ -243,7 +251,9 @@ export class PayLiteEngine {
         bankRequestLog: this.bank.requestLog.slice(-1500),
         simulatorConfig: this.bank.getConfig(),
       };
-      fs.writeFileSync(DATA_FILE, JSON.stringify(snapshot, null, 2), 'utf8');
+      const tmpFile = `${DATA_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      fs.writeFileSync(tmpFile, JSON.stringify(snapshot, null, 2), 'utf8');
+      fs.renameSync(tmpFile, DATA_FILE);
     } catch {
       // Ignore write failures in read-only sandboxes
     }
@@ -1327,6 +1337,7 @@ export class PayLiteEngine {
             : 'Conditional update applied; 1 bank debit confirmed.',
         debitRef: input.debitRef,
         nextCheckAt: null,
+        incrementCheck: input.source === 'retry_worker',
       });
       return ok ? 'APPLIED' : 'DUPLICATE';
     }
@@ -1338,16 +1349,19 @@ export class PayLiteEngine {
         detail: 'Bank explicitly declined the payment. No money was taken.',
         debitRef: input.debitRef,
         nextCheckAt: null,
+        incrementCheck: input.source === 'retry_worker',
       });
       return ok ? 'APPLIED' : 'DUPLICATE';
     }
 
-    // PROCESSING or NOT_FOUND -> stays PENDING, schedule next check
-    const schedule = computeRetrySchedule(this.bank.config.timingProfile, payment.checkCount + 1, 0);
+    // PROCESSING or NOT_FOUND -> stays PENDING, schedule next check with ±20% jitter
+    const nextCheckCount = payment.checkCount + (input.source === 'retry_worker' ? 1 : 0);
+    const jitter = (Math.random() * 2 - 1) * 0.2;
+    const schedule = computeRetrySchedule(this.bank.config.timingProfile, nextCheckCount, jitter);
     const nextCheckAt = new Date(Date.now() + schedule.delayMs).toISOString();
-    this.conditionalTransition(payment, 'PENDING', 'BANK_TIMED_OUT', {
+    const transitioned = this.conditionalTransition(payment, 'PENDING', 'BANK_TIMED_OUT', {
       source: input.source,
-      title: input.outcome === 'NOT_FOUND' ? 'Not found at bank — scheduled resend' : `Status check ${payment.checkCount + 1}: still processing`,
+      title: input.outcome === 'NOT_FOUND' ? 'Not found at bank — scheduled resend' : `Status check ${Math.max(1, nextCheckCount)}: still processing`,
       detail:
         input.outcome === 'NOT_FOUND'
           ? 'Bank had no record for this reference. Resending with the exact same reference.'
@@ -1356,7 +1370,7 @@ export class PayLiteEngine {
       nextCheckAt,
       incrementCheck: input.source === 'retry_worker',
     });
-    if (schedule.shouldFlagForReview && !payment.needsReview) {
+    if (transitioned && schedule.shouldFlagForReview && !payment.needsReview) {
       payment.needsReview = true;
       payment.reviewReason = `Still pending after ${payment.checkCount} status checks`;
       this.appendHistory({
@@ -1370,7 +1384,7 @@ export class PayLiteEngine {
       });
     }
     this.schedulePersist();
-    return 'APPLIED';
+    return transitioned ? 'APPLIED' : 'DUPLICATE';
   }
 
   async createPayment(input: {
@@ -1382,6 +1396,9 @@ export class PayLiteEngine {
     payerVpa: unknown;
     note?: string;
     fastProofMode?: boolean;
+    suppressAutoWebhook?: boolean;
+    /** Internal test-only crash fault injection for PRD T10 recovery tests. Never exposed over HTTP. */
+    simulateCrash?: 'AFTER_CREATED' | 'AFTER_PENDING_BEFORE_BANK' | 'AFTER_BANK_BEFORE_SAVE';
   }): Promise<CreatePaymentResult> {
     if (!input.idempotencyKey || input.idempotencyKey.trim().length === 0) {
       return {
@@ -1540,6 +1557,12 @@ export class PayLiteEngine {
       detail: `Payment row committed with idempotency key ${idempotencyKey}.`,
     });
 
+    if (input.simulateCrash === 'AFTER_CREATED') {
+      // Simulate process crash after committing CREATED row, before moving to PENDING
+      payment.createdAt = new Date(Date.now() - 35_000).toISOString();
+      throw new Error('SIMULATED_CRASH_AFTER_CREATED');
+    }
+
     // Rule 4: Commit PENDING before calling the bank!
     const movedToPending = this.conditionalTransition(payment, 'CREATED', 'SENT_TO_BANK', {
       source: 'api',
@@ -1550,6 +1573,11 @@ export class PayLiteEngine {
     this.schedulePersist();
     // ---- END ATOMIC SYNCHRONOUS SECTION ----
 
+    if (input.simulateCrash === 'AFTER_PENDING_BEFORE_BANK') {
+      payment.nextCheckAt = new Date(Date.now() - 1_000).toISOString();
+      throw new Error('SIMULATED_CRASH_AFTER_PENDING_BEFORE_BANK');
+    }
+
     if (movedToPending) {
       const bankResp = await this.bank.debit({
         reference: paymentId,
@@ -1557,7 +1585,13 @@ export class PayLiteEngine {
         payerVpa,
         merchantId: input.merchantId,
         fastProofMode: input.fastProofMode,
+        suppressAutoWebhook: input.suppressAutoWebhook,
       });
+
+      if (input.simulateCrash === 'AFTER_BANK_BEFORE_SAVE') {
+        payment.nextCheckAt = new Date(Date.now() - 1_000).toISOString();
+        throw new Error('SIMULATED_CRASH_AFTER_BANK_BEFORE_SAVE');
+      }
 
       if (bankResp.status === 'APPROVED') {
         this.applyBankResult({
@@ -1575,7 +1609,14 @@ export class PayLiteEngine {
         });
       } else {
         // TIMED_OUT or LOST: NEVER mark as Failed!
-        const nextDelay = input.fastProofMode ? 250 : payerVpa === 'silent@paylite' || payerVpa === 'lost@paylite' ? 2500 : 4000;
+        const jitter = (Math.random() * 2 - 1) * 0.2;
+        const nextDelay = input.fastProofMode
+          ? 250
+          : this.bank.config.timingProfile === 'upi'
+            ? computeRetrySchedule('upi', 0, jitter).delayMs
+            : payerVpa === 'silent@paylite' || payerVpa === 'lost@paylite'
+              ? 2500
+              : 4000;
         this.conditionalTransition(payment, 'PENDING', 'BANK_TIMED_OUT', {
           source: 'bank_response',
           title: bankResp.status === 'LOST' ? 'Request lost before bank' : 'Bank timed out',
@@ -1649,8 +1690,32 @@ export class PayLiteEngine {
       return { httpStatus: 400, body: { title: 'Malformed JSON webhook body', status: 400 } };
     }
 
+    const ALLOWED_OUTCOMES = new Set<BankOutcome>(['APPROVED', 'DECLINED', 'PROCESSING', 'NOT_FOUND']);
+    if (!parsed.outcome || !ALLOWED_OUTCOMES.has(parsed.outcome)) {
+      return { httpStatus: 400, body: { title: 'Invalid webhook outcome', status: 400 } };
+    }
+
     const eventId = parsed.eventId || `evt_${crypto.randomBytes(4).toString('hex')}`;
     const payment = parsed.reference ? this.payments.get(parsed.reference) : undefined;
+
+    if (payment && parsed.merchantId && parsed.merchantId !== payment.merchantId) {
+      const log: WebhookEventLog = {
+        eventId,
+        merchantId: parsed.merchantId,
+        paymentId: parsed.reference ?? null,
+        outcome: parsed.outcome,
+        amountPaise: typeof parsed.amountPaise === 'number' ? parsed.amountPaise : null,
+        signatureStatus: 'VERIFIED',
+        disposition: 'UNKNOWN_PAYMENT',
+        timestampHeader: input.timestampHeader,
+        rawPayload: input.rawBody,
+        receivedAt: new Date().toISOString(),
+      };
+      this.webhookEvents.set(eventId, log);
+      this.webhookOrder.push(eventId);
+      this.schedulePersist();
+      return { httpStatus: 200, body: { eventId, disposition: 'UNKNOWN_PAYMENT' } };
+    }
 
     if (payment) {
       payment.webhookCount += 1;
@@ -1678,8 +1743,8 @@ export class PayLiteEngine {
         eventId,
         merchantId: parsed.merchantId ?? DEMO_MERCHANT_ID,
         paymentId: parsed.reference ?? null,
-        outcome: parsed.outcome ?? null,
-        amountPaise: parsed.amountPaise ?? null,
+        outcome: parsed.outcome,
+        amountPaise: typeof parsed.amountPaise === 'number' ? parsed.amountPaise : null,
         signatureStatus: 'VERIFIED',
         disposition: 'UNKNOWN_PAYMENT',
         timestampHeader: input.timestampHeader,
@@ -1694,16 +1759,16 @@ export class PayLiteEngine {
 
     payment.verifiedWebhookCount += 1;
 
-    // Verify amount matches stored payment
-    if (typeof parsed.amountPaise === 'number' && parsed.amountPaise !== payment.amountPaise) {
+    // Verify amount is strictly present as integer paise and matches stored payment
+    if (typeof parsed.amountPaise !== 'number' || !Number.isInteger(parsed.amountPaise) || parsed.amountPaise !== payment.amountPaise) {
       payment.needsReview = true;
-      payment.reviewReason = `Webhook amount mismatch: expected ${payment.amountPaise} paise, received ${parsed.amountPaise} paise`;
+      payment.reviewReason = `Webhook amount mismatch: expected ${payment.amountPaise} paise, received ${String(parsed.amountPaise)}`;
       const log: WebhookEventLog = {
         eventId,
         merchantId: payment.merchantId,
         paymentId: payment.id,
-        outcome: parsed.outcome ?? null,
-        amountPaise: parsed.amountPaise,
+        outcome: parsed.outcome,
+        amountPaise: typeof parsed.amountPaise === 'number' ? parsed.amountPaise : null,
         signatureStatus: 'VERIFIED',
         disposition: 'AMOUNT_MISMATCH',
         timestampHeader: input.timestampHeader,
@@ -1737,7 +1802,7 @@ export class PayLiteEngine {
 
     const disposition = this.applyBankResult({
       paymentId: payment.id,
-      outcome: parsed.outcome ?? 'PROCESSING',
+      outcome: parsed.outcome,
       source: 'webhook',
       debitRef: parsed.debitRef,
       eventId,
@@ -1748,8 +1813,8 @@ export class PayLiteEngine {
       eventId,
       merchantId: payment.merchantId,
       paymentId: payment.id,
-      outcome: parsed.outcome ?? null,
-      amountPaise: parsed.amountPaise ?? null,
+      outcome: parsed.outcome,
+      amountPaise: parsed.amountPaise,
       signatureStatus: 'VERIFIED',
       disposition,
       timestampHeader: input.timestampHeader,
@@ -1774,12 +1839,25 @@ export class PayLiteEngine {
         p.nextCheckAt = new Date(nowMs + 15_000).toISOString();
         due.push(p);
       } else if (p.status === 'CREATED' && nowMs - Date.parse(p.createdAt) > 30_000) {
-        due.push(p);
+        // Claim CREATED -> PENDING synchronously before any await so overlapping ticks cannot double-claim
+        const claimed = this.conditionalTransition(p, 'CREATED', 'SENT_TO_BANK', {
+          source: 'retry_worker',
+          title: 'Worker claimed unsent payment',
+          detail: 'Recovered stale CREATED payment and moved to Pending before calling bank.',
+          nextCheckAt: new Date(nowMs + 15_000).toISOString(),
+        });
+        if (claimed) {
+          due.push(p);
+        }
       }
     }
 
     for (const payment of due) {
-      await this.checkSinglePaymentWithBank(payment);
+      try {
+        await this.checkSinglePaymentWithBank(payment);
+      } catch {
+        // Never abort remaining due payments on a transient bank failure; nextCheckAt is already pushed forward
+      }
     }
     return due.length;
   }
@@ -1806,7 +1884,6 @@ export class PayLiteEngine {
         fastProofMode: true,
       });
       if (resendResp.status === 'APPROVED') {
-        payment.checkCount += 1;
         this.applyBankResult({
           paymentId: payment.id,
           outcome: 'APPROVED',
@@ -1814,7 +1891,6 @@ export class PayLiteEngine {
           debitRef: resendResp.debitRef,
         });
       } else if (resendResp.status === 'DECLINED') {
-        payment.checkCount += 1;
         this.applyBankResult({
           paymentId: payment.id,
           outcome: 'DECLINED',
@@ -1832,7 +1908,6 @@ export class PayLiteEngine {
     }
 
     if (statusResp.outcome === 'APPROVED' || statusResp.outcome === 'DECLINED') {
-      payment.checkCount += 1;
       this.applyBankResult({
         paymentId: payment.id,
         outcome: statusResp.outcome,
@@ -2212,7 +2287,7 @@ export class PayLiteEngine {
     if (!existingPayment && Date.parse(link.expiresAt) <= Date.now()) {
       return { ok: false, status: 410, error: 'This payment link has expired.' };
     }
-    if (existingPayment && (existingPayment.status === 'SUCCEEDED' || existingPayment.status === 'PENDING')) {
+    if (existingPayment && (existingPayment.status === 'SUCCEEDED' || existingPayment.status === 'PENDING' || existingPayment.status === 'CREATED')) {
       return { ok: true, view: this.getCheckoutView(token)!, replayed: true };
     }
 
@@ -2466,6 +2541,7 @@ export class PayLiteEngine {
         payerVpa: 'repeat@paylite',
         note: `Proof Lab duplicate webhook test (${orderId})`,
         fastProofMode: true,
+        suppressAutoWebhook: true,
       });
       const paymentId = String(res.body.id);
       const payment = this.payments.get(paymentId)!;
@@ -2497,7 +2573,8 @@ export class PayLiteEngine {
         payment.status === 'SUCCEEDED' &&
         transitionsToSucceeded === 1 &&
         debitsTaken === 1 &&
-        dispositions.filter((d) => d === 'DUPLICATE').length >= 4;
+        dispositions.filter((d) => d === 'APPLIED').length === 1 &&
+        dispositions.filter((d) => d === 'DUPLICATE').length === 4;
 
       return {
         scenarioId,
@@ -2531,6 +2608,7 @@ export class PayLiteEngine {
       payerVpa: 'flip@paylite',
       note: `Proof Lab contradiction test (${orderId})`,
       fastProofMode: true,
+      suppressAutoWebhook: true,
     });
     const paymentId = String(res.body.id);
     const payment = this.payments.get(paymentId)!;

@@ -1,13 +1,6 @@
 export const MIN_AMOUNT_PAISE = 100; // ₹1.00
 export const MAX_AMOUNT_PAISE = 10_000_000; // ₹1,00,000.00
 
-const inrFormatter = new Intl.NumberFormat('en-IN', {
-  style: 'currency',
-  currency: 'INR',
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
 const inrWholeFormatter = new Intl.NumberFormat('en-IN', {
   style: 'currency',
   currency: 'INR',
@@ -88,5 +81,5 @@ export function validateAmountPaise(value: unknown): { ok: true; paise: number }
 }
 
 export function formatINRCompact(paise: number): string {
-  return inrFormatter.format(paise / 100);
+  return formatINR(paise);
 }

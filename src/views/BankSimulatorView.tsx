@@ -17,9 +17,15 @@ export function BankSimulatorView() {
   });
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    void api.getSimulatorConfig().then(setConfig).catch(() => {});
+    void api
+      .getSimulatorConfig()
+      .then(setConfig)
+      .catch((err) => {
+        setErrorMsg(err instanceof Error ? err.message : 'Could not load simulator settings.');
+      });
   }, []);
 
   const updateMix = (field: 'approvePct' | 'declinePct' | 'timeoutPct', nextValue: number) => {
@@ -46,10 +52,13 @@ export function BankSimulatorView() {
   const handleApply = async () => {
     setSaving(true);
     setSavedMsg(null);
+    setErrorMsg(null);
     try {
       const saved = await api.updateSimulatorConfig(config);
       setConfig(saved);
       setSavedMsg('Simulator settings applied to the mock bank.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not apply simulator settings.');
     } finally {
       setSaving(false);
     }
@@ -58,10 +67,13 @@ export function BankSimulatorView() {
   const handleReset = async () => {
     setSaving(true);
     setSavedMsg(null);
+    setErrorMsg(null);
     try {
       const reset = await api.resetSimulatorConfig();
       setConfig(reset);
       setSavedMsg('Simulator reset to default 70 / 15 / 15 mix.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not reset simulator settings.');
     } finally {
       setSaving(false);
     }
@@ -151,7 +163,10 @@ export function BankSimulatorView() {
                 min={0}
                 max={5000}
                 value={config.responseDelayMs}
-                onChange={(e) => setConfig((c) => ({ ...c, responseDelayMs: Number(e.target.value) }))}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  setConfig((c) => ({ ...c, responseDelayMs: Number.isFinite(n) ? n : 0 }));
+                }}
                 className="w-full rounded-lg border border-[#D4DBE9] bg-white px-3 py-2 text-sm text-[#0F172A] money-tabular"
               />
             </div>
@@ -165,7 +180,10 @@ export function BankSimulatorView() {
                 min={100}
                 max={10000}
                 value={config.webhookDelayMs}
-                onChange={(e) => setConfig((c) => ({ ...c, webhookDelayMs: Number(e.target.value) }))}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  setConfig((c) => ({ ...c, webhookDelayMs: Number.isFinite(n) ? n : 100 }));
+                }}
                 className="w-full rounded-lg border border-[#D4DBE9] bg-white px-3 py-2 text-sm text-[#0F172A] money-tabular"
               />
             </div>
@@ -179,7 +197,10 @@ export function BankSimulatorView() {
                 min={1}
                 max={10}
                 value={config.webhookRepeatCount}
-                onChange={(e) => setConfig((c) => ({ ...c, webhookRepeatCount: Number(e.target.value) }))}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  setConfig((c) => ({ ...c, webhookRepeatCount: Number.isFinite(n) ? n : 1 }));
+                }}
                 className="w-full rounded-lg border border-[#D4DBE9] bg-white px-3 py-2 text-sm text-[#0F172A] money-tabular"
               />
             </div>
@@ -229,6 +250,11 @@ export function BankSimulatorView() {
             </div>
           </div>
 
+          {errorMsg && (
+            <p className="rounded-lg bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 text-xs font-medium text-[#B91C1C]" role="alert">
+              {errorMsg}
+            </p>
+          )}
           {savedMsg && (
             <p className="rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-2 text-xs font-medium text-[#15803D]">
               {savedMsg}

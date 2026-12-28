@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, ShieldAlert, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RefreshCw, ShieldAlert, X, XCircle } from 'lucide-react';
 import { api } from '../api/client';
 import type { ApiKeySummary, WebhookEventLog } from '../core/types';
 import { CopyButton } from '../components/CopyButton';
@@ -11,6 +11,7 @@ export function DevelopersView() {
   const [keys, setKeys] = useState<ApiKeySummary[]>([]);
   const [webhooks, setWebhooks] = useState<WebhookEventLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [newRawKey, setNewRawKey] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [testingBadSig, setTestingBadSig] = useState(false);
@@ -18,10 +19,13 @@ export function DevelopersView() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const [kRes, wRes] = await Promise.all([api.listApiKeys(), api.listWebhooks()]);
       setKeys(kRes.keys);
       setWebhooks(wRes.webhooks);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load developer settings.');
     } finally {
       setLoading(false);
     }
@@ -33,28 +37,39 @@ export function DevelopersView() {
 
   const handleCreateKey = async () => {
     setCreating(true);
+    setError(null);
     try {
       const res = await api.createApiKey();
       setKeys((prev) => [res.key, ...prev]);
       setNewRawKey(res.rawKey);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create API key.');
     } finally {
       setCreating(false);
     }
   };
 
   const handleRevoke = async (keyId: string) => {
-    const res = await api.revokeApiKey(keyId);
-    setKeys((prev) => prev.map((k) => (k.id === keyId ? res.key : k)));
+    setError(null);
+    try {
+      const res = await api.revokeApiKey(keyId);
+      setKeys((prev) => prev.map((k) => (k.id === keyId ? res.key : k)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not revoke API key.');
+    }
   };
 
   const handleTestBadSignature = async () => {
     setTestingBadSig(true);
     setBadSigBanner(null);
+    setError(null);
     try {
       const res = await api.testBadWebhookSignature();
       setBadSigBanner(`Rejected with HTTP ${res.rejectedStatus} (${String(res.body.reason || 'BAD_SIGNATURE')}). Payment status untouched.`);
       const wRes = await api.listWebhooks();
       setWebhooks(wRes.webhooks);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not run invalid signature test.');
     } finally {
       setTestingBadSig(false);
     }
@@ -83,6 +98,23 @@ export function DevelopersView() {
       </div>
 
       {/* Tabs */}
+      {error && (
+        <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 flex items-center justify-between gap-3 text-xs font-medium text-[#B91C1C]" role="alert">
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {error}
+          </span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-white px-2.5 py-1 text-xs font-semibold text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Reload
+          </button>
+        </div>
+      )}
+
       <div className="flex items-center gap-6 border-b border-[#DDE3F0]" role="tablist" aria-label="Developer sections">
         {(
           [
@@ -128,6 +160,12 @@ export function DevelopersView() {
                   <tr>
                     <td colSpan={3} className="p-6 text-center text-xs text-[#64748B]">
                       Loading API keys…
+                    </td>
+                  </tr>
+                ) : keys.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="p-8 text-center text-xs text-[#64748B]">
+                      No API keys yet. Click Create key above to generate your first test key.
                     </td>
                   </tr>
                 ) : (
@@ -178,7 +216,7 @@ export function DevelopersView() {
               <div>
                 <h2 className="text-base font-semibold text-[#0F172A]">Create an idempotent payment</h2>
                 <p className="mt-0.5 text-xs text-[#64748B]">
-                  Send whole paise (`amountPaise`) with both <code className="font-mono">X-API-Key</code> and <code className="font-mono">Idempotency-Key</code>.
+                  Send whole paise (<code className="font-mono">amountPaise</code>) with both <code className="font-mono">X-API-Key</code> and <code className="font-mono">Idempotency-Key</code>.
                 </p>
               </div>
               <CopyButton value={curlSnippet} label="Copy curl" />
@@ -251,7 +289,20 @@ export function DevelopersView() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EAEDF5] text-xs">
-                  {webhooks.map((w) => (
+                  {loading && webhooks.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-xs text-[#64748B]">
+                        Loading webhook events…
+                      </td>
+                    </tr>
+                  ) : webhooks.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-8 text-center text-xs text-[#64748B]">
+                        No webhook deliveries recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    webhooks.map((w) => (
                     <tr key={w.eventId}>
                       <td className="py-3 pl-5 pr-3 font-mono text-[#0F172A] whitespace-nowrap">{w.eventId}</td>
                       <td className="py-3 px-3 font-mono text-[#475569] whitespace-nowrap">{w.paymentId ? w.paymentId.slice(0, 12) : '—'}</td>
@@ -275,7 +326,8 @@ export function DevelopersView() {
                         {new Date(w.receivedAt).toLocaleTimeString('en-IN')}
                       </td>
                     </tr>
-                  ))}
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

@@ -4,6 +4,7 @@ import { parseRupeesToPaise } from '../core/money';
 import { isValidEmail } from '../core/validation';
 import { ArchitecturalVaultVisual, PayLiteLogo } from '../components/BrandMark';
 import { CopyButton } from '../components/CopyButton';
+import { TestModeBanner } from '../components/TestModeBanner';
 
 export function LoginView({
   onSuccess,
@@ -36,10 +37,13 @@ export function LoginView({
   };
 
   const handleDemo = async () => {
+    setError(null);
     setSubmitting(true);
     try {
       await api.demoLogin();
       onSuccess();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not sign in with the demo merchant.');
     } finally {
       setSubmitting(false);
     }
@@ -47,6 +51,7 @@ export function LoginView({
 
   return (
     <div className="min-h-screen flex flex-col">
+      <TestModeBanner />
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-2">
         <div className="hidden lg:flex flex-col justify-between bg-[#F9FAFE] p-12 border-r border-[#DDE3F0]">
           <PayLiteLogo />
@@ -172,6 +177,7 @@ export function SignupView({
 
   return (
     <div className="min-h-screen flex flex-col">
+      <TestModeBanner />
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-2">
         <div className="hidden lg:flex flex-col justify-between bg-[#F9FAFE] p-12 border-r border-[#DDE3F0]">
           <PayLiteLogo />
@@ -287,15 +293,29 @@ export function OnboardingView({
   onFinish: () => void;
 }) {
   const [step, setStep] = useState(1);
-  const [apiKey] = useState(
-    initialApiKey || 'sk_test_create_a_new_key_in_developers_tab',
-  );
+  const [apiKey, setApiKey] = useState<string | null>(initialApiKey || null);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [generatingKey, setGeneratingKey] = useState(false);
   const [savedConfirmed, setSavedConfirmed] = useState(false);
   const [orderId, setOrderId] = useState(`ORD-${Math.floor(2000 + Math.random() * 7000)}`);
   const [amount, setAmount] = useState('499.00');
   const [linkError, setLinkError] = useState<string | null>(null);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [creatingLink, setCreatingLink] = useState(false);
+
+  const handleGenerateKey = async () => {
+    setKeyError(null);
+    setGeneratingKey(true);
+    try {
+      const res = await api.createApiKey();
+      setApiKey(res.rawKey);
+      setSavedConfirmed(false);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Could not create API key.');
+    } finally {
+      setGeneratingKey(false);
+    }
+  };
 
   const handleCreateFirstLink = async () => {
     setLinkError(null);
@@ -322,6 +342,7 @@ export function OnboardingView({
 
   return (
     <div className="min-h-screen flex flex-col">
+      <TestModeBanner />
       <div className="flex-1 flex items-center justify-center p-6">
         <div className="w-full max-w-xl space-y-5">
           <div className="flex items-center justify-between">
@@ -350,20 +371,43 @@ export function OnboardingView({
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl bg-[#EDE8F5]/80 border border-[#E0DBEE] px-4 py-3">
-                  <code className="font-mono text-xs text-[#0F172A] truncate">{apiKey}</code>
-                  <CopyButton value={apiKey} label="Copy" />
-                </div>
+                {apiKey ? (
+                  <>
+                    <div className="flex items-center justify-between gap-3 rounded-xl bg-[#EDE8F5]/80 border border-[#E0DBEE] px-4 py-3">
+                      <code className="font-mono text-xs text-[#0F172A] truncate">{apiKey}</code>
+                      <CopyButton value={apiKey} label="Copy" />
+                    </div>
 
-                <label className="flex items-center gap-2.5 text-sm text-[#0F172A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={savedConfirmed}
-                    onChange={(e) => setSavedConfirmed(e.target.checked)}
-                    className="h-4 w-4 accent-[#3D52A0] cursor-pointer"
-                  />
-                  I have saved it
-                </label>
+                    <label className="flex items-center gap-2.5 text-sm text-[#0F172A] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={savedConfirmed}
+                        onChange={(e) => setSavedConfirmed(e.target.checked)}
+                        className="h-4 w-4 accent-[#3D52A0] cursor-pointer"
+                      />
+                      I have saved it
+                    </label>
+                  </>
+                ) : (
+                  <div className="rounded-xl bg-[#F6F5FB] border border-[#DDE3F0] p-4 space-y-3">
+                    <p className="text-xs text-[#475569]">
+                      Generate a new test API key to show once here, or create one later in the Developers tab.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={generatingKey}
+                      onClick={() => void handleGenerateKey()}
+                      className="paylite-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+                    >
+                      {generatingKey ? 'Generating…' : 'Generate test API key'}
+                    </button>
+                    {keyError && (
+                      <p className="text-xs font-medium text-[#B91C1C]" role="alert">
+                        {keyError}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between pt-4 border-t border-[#E5E8F2]">
                   <button
@@ -375,7 +419,7 @@ export function OnboardingView({
                   </button>
                   <button
                     type="button"
-                    disabled={!savedConfirmed}
+                    disabled={Boolean(apiKey && !savedConfirmed)}
                     onClick={() => setStep(2)}
                     className="paylite-btn-primary rounded-lg px-5 py-2 text-sm font-semibold cursor-pointer"
                   >

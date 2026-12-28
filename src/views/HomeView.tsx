@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { PayLiteLogo, ShieldMedallion } from '../components/BrandMark';
 import { PayLiteHero3D } from '../components/PayLiteHero3D';
+import { TestModeBanner } from '../components/TestModeBanner';
 
 export function HomeView({
   onNavigate,
@@ -88,6 +89,8 @@ export function HomeView({
           </button>
         </div>
       </header>
+
+      <TestModeBanner />
 
       {/* Atmospheric Hero with Seamless Interactive 3D Diorama */}
       <section

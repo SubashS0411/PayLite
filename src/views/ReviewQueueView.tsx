@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Inbox } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Inbox, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
 import type { PaymentStatus, ReviewAction, ReviewCase } from '../core/types';
 import { formatINR } from '../core/money';
@@ -16,14 +16,18 @@ export function ReviewQueueView({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [closingId, setClosingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await api.getReviewQueue();
       setOpenCases(res.openCases);
       setResolved(res.resolvedActions);
       onCaseCountChange(res.openCases.length);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Could not load review queue.');
     } finally {
       setLoading(false);
     }
@@ -72,6 +76,20 @@ export function ReviewQueueView({
 
       {loading ? (
         <div className="paylite-card p-6 h-52 animate-pulse bg-white/80" />
+      ) : loadError ? (
+        <div className="paylite-card py-14 px-6 text-center">
+          <AlertTriangle className="mx-auto h-8 w-8 text-[#B91C1C]" />
+          <h2 className="mt-3 text-base font-semibold text-[#0F172A]">Could not load review queue</h2>
+          <p className="mt-1 text-sm text-[#475569]">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="mt-4 inline-flex items-center gap-2 rounded-lg border border-[#DDE3F0] bg-white px-4 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F4F2FA] cursor-pointer"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Reload
+          </button>
+        </div>
       ) : openCases.length === 0 ? (
         <div className="paylite-card py-16 px-6 text-center">
           <Inbox className="mx-auto h-8 w-8 text-[#64748B]" />

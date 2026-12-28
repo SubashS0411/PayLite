@@ -82,13 +82,23 @@ export class MockBankService {
       ...this.config,
       ...partial,
     };
+    const pcts = [next.approvePct, next.declinePct, next.timeoutPct];
+    if (pcts.some((v) => typeof v !== 'number' || !Number.isFinite(v) || !Number.isInteger(v) || v < 0 || v > 100)) {
+      throw new Error('Approve, Decline, and Time out percentages must be whole numbers between 0 and 100.');
+    }
     const total = next.approvePct + next.declinePct + next.timeoutPct;
     if (total !== 100) {
       throw new Error('Approve, Decline, and Time out percentages must total 100%.');
     }
+    if (!Number.isFinite(next.responseDelayMs) || !Number.isFinite(next.webhookDelayMs) || !Number.isFinite(next.webhookRepeatCount)) {
+      throw new Error('Simulator delays and repeat count must be finite numbers.');
+    }
     next.responseDelayMs = Math.max(0, Math.min(5000, Math.round(next.responseDelayMs)));
     next.webhookDelayMs = Math.max(100, Math.min(10000, Math.round(next.webhookDelayMs)));
     next.webhookRepeatCount = Math.max(1, Math.min(10, Math.round(next.webhookRepeatCount)));
+    if (next.timingProfile !== 'demo' && next.timingProfile !== 'upi') {
+      throw new Error('timingProfile must be "demo" or "upi".');
+    }
     this.config = next;
     return this.getConfig();
   }
@@ -103,7 +113,8 @@ export class MockBankService {
   }
 
   countDebitsForReference(reference: string): number {
-    return this.debits.has(reference) ? 1 : 0;
+    const record = this.debits.get(reference);
+    return record && record.outcome === 'APPROVED' ? 1 : 0;
   }
 
   private nextRandomPct(): number {
@@ -147,6 +158,7 @@ export class MockBankService {
     payerVpa: string;
     merchantId: string;
     fastProofMode?: boolean;
+    suppressAutoWebhook?: boolean;
   }): Promise<BankDebitResponse> {
     const vpa = input.payerVpa.trim().toLowerCase();
 
@@ -190,7 +202,7 @@ export class MockBankService {
         debitRef,
         createdAt: new Date().toISOString(),
       });
-      if (this.config.sendContradictoryResult) {
+      if (this.config.sendContradictoryResult && !input.suppressAutoWebhook) {
         this.scheduleWebhook(
           {
             eventId: `evt_${crypto.randomBytes(4).toString('hex')}`,
@@ -278,19 +290,21 @@ export class MockBankService {
         debitRef,
         createdAt: new Date().toISOString(),
       });
-      const eventId = `evt_${crypto.randomBytes(4).toString('hex')}`;
-      this.scheduleWebhook(
-        {
-          eventId,
-          reference: input.reference,
-          outcome: 'APPROVED',
-          amountPaise: input.amountPaise,
-          debitRef,
-          merchantId: input.merchantId,
-        },
-        input.fastProofMode ? 60 : Math.min(this.config.webhookDelayMs, 500),
-        { repeatCount: 5, eventId },
-      );
+      if (!input.suppressAutoWebhook) {
+        const eventId = `evt_${crypto.randomBytes(4).toString('hex')}`;
+        this.scheduleWebhook(
+          {
+            eventId,
+            reference: input.reference,
+            outcome: 'APPROVED',
+            amountPaise: input.amountPaise,
+            debitRef,
+            merchantId: input.merchantId,
+          },
+          input.fastProofMode ? 60 : Math.min(this.config.webhookDelayMs, 500),
+          { repeatCount: 5, eventId },
+        );
+      }
       return { status: 'TIMED_OUT', debitRef, reason: 'Awaiting repeated webhook callback' };
     }
 
@@ -303,17 +317,19 @@ export class MockBankService {
         debitRef,
         createdAt: new Date().toISOString(),
       });
-      this.scheduleWebhook(
-        {
-          eventId: `evt_${crypto.randomBytes(4).toString('hex')}`,
-          reference: input.reference,
-          outcome: 'DECLINED',
-          amountPaise: input.amountPaise,
-          debitRef,
-          merchantId: input.merchantId,
-        },
-        input.fastProofMode ? 80 : Math.min(this.config.webhookDelayMs, 800),
-      );
+      if (!input.suppressAutoWebhook) {
+        this.scheduleWebhook(
+          {
+            eventId: `evt_${crypto.randomBytes(4).toString('hex')}`,
+            reference: input.reference,
+            outcome: 'DECLINED',
+            amountPaise: input.amountPaise,
+            debitRef,
+            merchantId: input.merchantId,
+          },
+          input.fastProofMode ? 80 : Math.min(this.config.webhookDelayMs, 800),
+        );
+      }
       return { status: 'APPROVED', debitRef };
     }
 
@@ -328,7 +344,7 @@ export class MockBankService {
         debitRef,
         createdAt: new Date().toISOString(),
       });
-      if (this.config.sendContradictoryResult) {
+      if (this.config.sendContradictoryResult && !input.suppressAutoWebhook) {
         this.scheduleWebhook(
           {
             eventId: `evt_${crypto.randomBytes(4).toString('hex')}`,

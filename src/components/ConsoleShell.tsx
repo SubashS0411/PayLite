@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { SessionInfo } from '../core/types';
 import { PayLiteLogo } from './BrandMark';
+import { TestModeBanner } from './TestModeBanner';
 
 export type ConsoleRoute =
   | 'overview'
@@ -258,6 +259,8 @@ export function ConsoleShell({
             )}
           </div>
         </header>
+
+        <TestModeBanner />
 
         <main className="flex-1 w-full max-w-[1220px] mx-auto px-4 sm:px-8 py-7 sm:py-8">
           {children}

@@ -228,13 +228,13 @@ export function OverviewView({
           </div>
 
           <div className="mt-8 flex-1 flex items-end justify-between gap-3 sm:gap-5 min-h-[180px] border-b border-[#E5E8F2] pb-2">
-            {data.hourly.map((bucket) => {
+            {data.hourly.map((bucket, idx) => {
               const total = bucket.succeeded + bucket.pending + bucket.failed;
               const sH = Math.round((bucket.succeeded / maxBarTotal) * 145);
               const pH = Math.round((bucket.pending / maxBarTotal) * 145);
               const fH = Math.round((bucket.failed / maxBarTotal) * 145);
               return (
-                <div key={bucket.hourLabel} className="flex-1 flex flex-col items-center justify-end gap-2 group">
+                <div key={`${bucket.hourLabel}-${idx}`} className="flex-1 flex flex-col items-center justify-end gap-2 group">
                   <span className="text-[11px] font-medium text-[#64748B] money-tabular">
                     {total}
                   </span>
@@ -258,8 +258,8 @@ export function OverviewView({
             })}
           </div>
           <div className="mt-2.5 flex justify-between gap-3 sm:gap-5">
-            {data.hourly.map((bucket) => (
-              <div key={bucket.hourLabel} className="flex-1 text-center text-[11px] text-[#64748B] whitespace-nowrap">
+            {data.hourly.map((bucket, idx) => (
+              <div key={`${bucket.hourLabel}-${idx}`} className="flex-1 text-center text-[11px] text-[#64748B] whitespace-nowrap">
                 {bucket.hourLabel}
               </div>
             ))}

@@ -1,0 +1,81 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: paylite
+      POSTGRES_USER: ${POSTGRES_USER:-paylite}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paylite}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-paylite} -d paylite"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  paylite-bank:
+    build:
+      context: ./backend
+      dockerfile: paylite-bank/Dockerfile
+    environment:
+      SERVER_PORT: 8081
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-demo}
+      BANK_DB_URL: jdbc:postgresql://postgres:5432/bank
+      BANK_DB_USER: ${POSTGRES_USER:-paylite}
+      BANK_DB_PASSWORD: ${POSTGRES_PASSWORD:-paylite}
+      PAYLITE_WEBHOOK_URL: http://paylite-api:8080/webhooks/bank
+      PAYLITE_WEBHOOK_SECRET: ${PAYLITE_WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  paylite-api:
+    build:
+      context: ./backend
+      dockerfile: paylite-api/Dockerfile
+    environment:
+      SERVER_PORT: 8080
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-demo}
+      PAYLITE_DB_URL: jdbc:postgresql://postgres:5432/paylite
+      PAYLITE_DB_USER: ${POSTGRES_USER:-paylite}
+      PAYLITE_DB_PASSWORD: ${POSTGRES_PASSWORD:-paylite}
+      PAYLITE_BANK_URL: http://paylite-bank:8081
+      PAYLITE_WEBHOOK_SECRET: ${PAYLITE_WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+      PAYLITE_SESSION_SECRET: ${PAYLITE_SESSION_SECRET:-dev-session-secret-change-me}
+      PAYLITE_TIMING_PROFILE: ${PAYLITE_TIMING_PROFILE:-demo}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      paylite-bank:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    ports:
+      - "8080:80"
+    depends_on:
+      paylite-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

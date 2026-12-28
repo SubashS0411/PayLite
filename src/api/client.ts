@@ -15,40 +15,117 @@ import type {
   WebhookEventLog,
 } from '../core/types';
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
+let cachedCsrfToken = '';
+
+function isConsoleMutation(url: string, method: string): boolean {
+  const upper = method.toUpperCase();
+  if (upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS') return false;
+  return (
+    url.startsWith('/api/console/') &&
+    url !== '/api/console/login' &&
+    url !== '/api/console/demo-login' &&
+    url !== '/api/console/signup'
+  );
+}
+
+async function ensureCsrfToken(): Promise<string> {
+  if (cachedCsrfToken) return cachedCsrfToken;
+  try {
+    const res = await fetch(apiUrl('/api/console/session'), { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = (await res.json()) as Partial<SessionInfo>;
+      if (data.csrfToken) cachedCsrfToken = data.csrfToken;
+    }
+  } catch {
+    // Let the subsequent request surface the network/auth error
+  }
+  return cachedCsrfToken;
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const method = (options?.method || 'GET').toUpperCase();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string> | undefined) ?? {}),
+  };
+  if (isConsoleMutation(url, method)) {
+    const token = await ensureCsrfToken();
+    if (token) {
+      headers['X-CSRF-Token'] = token;
+    }
+  }
+
+  const res = await fetch(apiUrl(url), {
     credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers ?? {}),
-    },
     ...options,
+    headers,
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (!res.ok) {
+        throw new Error(`Request failed (${res.status})`);
+      }
+      throw new Error('Server returned an unexpected non-JSON response.');
+    }
+  }
   if (!res.ok) {
-    throw new Error(data.error || data.detail || data.title || `Request failed (${res.status})`);
+    const msg =
+      (typeof data.error === 'string' && data.error) ||
+      (typeof data.detail === 'string' && data.detail) ||
+      (typeof data.title === 'string' && data.title) ||
+      `Request failed (${res.status})`;
+    throw new Error(msg);
   }
   return data as T;
 }
 
 export const api = {
-  getSession: () => request<SessionInfo>('/api/console/session'),
-  login: (email: string, password: string) =>
-    request<SessionInfo>('/api/console/login', {
+  getSession: async () => {
+    const data = await request<SessionInfo>('/api/console/session');
+    cachedCsrfToken = data.csrfToken || '';
+    return data;
+  },
+  login: async (email: string, password: string) => {
+    const data = await request<SessionInfo>('/api/console/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
-    }),
-  demoLogin: () => request<SessionInfo>('/api/console/demo-login', { method: 'POST' }),
-  signup: (businessName: string, email: string, password: string) =>
-    request<{ merchant: SessionInfo['merchant']; userName: string; rawApiKey: string; csrfToken: string }>(
-      '/api/console/signup',
-      {
-        method: 'POST',
-        body: JSON.stringify({ businessName, email, password }),
-      },
-    ),
-  logout: () => request<{ ok: boolean }>('/api/console/logout', { method: 'POST' }),
+    });
+    cachedCsrfToken = data.csrfToken || '';
+    return data;
+  },
+  demoLogin: async () => {
+    const data = await request<SessionInfo>('/api/console/demo-login', { method: 'POST' });
+    cachedCsrfToken = data.csrfToken || '';
+    return data;
+  },
+  signup: async (businessName: string, email: string, password: string) => {
+    const data = await request<{
+      merchant: SessionInfo['merchant'];
+      userName: string;
+      rawApiKey: string;
+      csrfToken: string;
+    }>('/api/console/signup', {
+      method: 'POST',
+      body: JSON.stringify({ businessName, email, password }),
+    });
+    cachedCsrfToken = data.csrfToken || '';
+    return data;
+  },
+  logout: async () => {
+    const data = await request<{ ok: boolean }>('/api/console/logout', { method: 'POST' });
+    cachedCsrfToken = '';
+    return data;
+  },
 
   getOverview: () => request<OverviewMetrics>('/api/console/overview'),
   listPayments: (params?: { status?: string; search?: string; range?: string }) => {
@@ -65,7 +142,7 @@ export const api = {
     if (params?.search?.trim()) qs.set('search', params.search.trim());
     if (params?.range && params.range !== 'all') qs.set('range', params.range);
     const q = qs.toString();
-    const res = await fetch(`/api/console/payments/export.csv${q ? `?${q}` : ''}`, {
+    const res = await fetch(apiUrl(`/api/console/payments/export.csv${q ? `?${q}` : ''}`), {
       credentials: 'same-origin',
     });
     if (!res.ok) {
