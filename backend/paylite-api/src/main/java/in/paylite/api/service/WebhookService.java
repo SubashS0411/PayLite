@@ -2,6 +2,9 @@ package in.paylite.api.service;
 
 import in.paylite.api.domain.BankOutcome;
 import in.paylite.api.security.SecurityUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -17,6 +20,8 @@ import java.util.Map;
 
 @Service
 public class WebhookService {
+
+    private static final Logger log = LoggerFactory.getLogger(WebhookService.class);
 
     public record WebhookResult(int httpStatus, Map<String, Object> body) {}
 
@@ -64,6 +69,7 @@ public class WebhookService {
                 .param("raw", rawText)
                 .param("now", Timestamp.from(now))
                 .update();
+            log.warn("action=webhook_rejected reason={}", rejectReason);
             return new WebhookResult(401, Map.of(
                 "title", "Webhook signature rejected",
                 "status", 401,
@@ -93,7 +99,11 @@ public class WebhookService {
         }
 
         // Record eventId and apply state decision in ONE database transaction.
-        return tx.execute(_s -> {
+        if (reference != null && !reference.isBlank()) {
+            MDC.put("paymentId", reference);
+        }
+        try {
+            WebhookResult result = tx.execute(_s -> {
             int inserted = jdbc.sql("""
                     INSERT INTO webhook_events (
                         event_id, merchant_id, payment_id, outcome, amount_paise,
@@ -189,5 +199,10 @@ public class WebhookService {
                 .update();
             return new WebhookResult(200, Map.of("eventId", eventId, "disposition", disposition));
         });
+            log.info("action=webhook_processed eventId={} disposition={}", eventId, result != null ? result.body().get("disposition") : "NONE");
+            return result;
+        } finally {
+            MDC.remove("paymentId");
+        }
     }
 }

@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.*;
 import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 @RestController
 @RequestMapping("/checkout")
@@ -34,28 +35,36 @@ public class CheckoutController {
     public ResponseEntity<?> pay(@PathVariable String token, @RequestBody Map<String, String> body) {
         try {
             var res = console.payLink(token, body.getOrDefault("payerVpa", ""));
-            if (res.httpStatus() >= 400 && res.httpStatus() != 409) {
-                return ResponseEntity.status(res.httpStatus()).body(res.body());
+            if (res.httpStatus() >= 400) {
+                return res.body().containsKey("type")
+                    ? ProblemResponses.fromMap(res.httpStatus(), res.body())
+                    : ResponseEntity.status(res.httpStatus()).body(res.body());
             }
             var link = console.findLink(token).orElseThrow();
             var builder = ResponseEntity.ok();
             if (res.replayed()) builder.header("Idempotent-Replayed", "true");
             return builder.body(Map.of("view", toCheckoutView(link), "replayed", res.replayed()));
-        } catch (Exception ex) {
+        } catch (NoSuchElementException ex) {
             return ResponseEntity.status(404).body(Map.of("error", ex.getMessage()));
         }
     }
 
     @PostMapping("/{token}/retry")
     public ResponseEntity<?> retry(@PathVariable String token) {
+        if (console.findLink(token).isEmpty()) {
+            return ResponseEntity.status(404).body(Map.of("error", "Payment link not found."));
+        }
         console.retryDeclinedLink(token);
-        return view(token);
+        var refreshed = console.findLink(token).orElseThrow();
+        return ResponseEntity.ok(Map.of("view", toCheckoutView(refreshed)));
     }
 
     private Map<String, Object> toCheckoutView(ConsoleService.LinkRecord link) {
         var merchant = console.findMerchantById(link.merchantId()).orElse(null);
         boolean expired = !link.expiresAt().isAfter(clock.instant());
-        var payment = link.latestPaymentId() == null ? null : payments.findByIdInternal(link.latestPaymentId()).orElse(null);
+        var payment = link.latestPaymentId() == null
+            ? null
+            : payments.findForMerchant(link.merchantId(), link.latestPaymentId()).orElse(null);
         String state = payment != null
             ? switch (payment.status()) {
                 case SUCCEEDED -> "SUCCEEDED";

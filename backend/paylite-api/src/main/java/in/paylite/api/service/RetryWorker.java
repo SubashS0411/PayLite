@@ -5,6 +5,7 @@ import in.paylite.api.domain.Event;
 import in.paylite.api.domain.Status;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -86,28 +87,37 @@ public class RetryWorker {
     }
 
     public void checkSingle(PaymentService.PaymentRow p) {
-        PaymentService.BankStatusResponse statusResp = payments.callBankStatus(p.id());
-        if (statusResp == null) {
-            payments.applyBankResult(p.id(), BankOutcome.PROCESSING, "retry_worker", null, null);
-            return;
-        }
-        if ("NOT_FOUND".equals(statusResp.outcome())) {
-            // Safe resend with exact same reference (bank enforces unique debit per reference)
-            PaymentService.BankDebitResponse resend = payments.callBankDebit(
-                new PaymentService.BankDebitRequest(p.id(), p.amountPaise(), p.payerVpa(), p.merchantId(), false)
-            );
-            if (resend != null && "APPROVED".equals(resend.status())) {
-                payments.applyBankResult(p.id(), BankOutcome.APPROVED, "retry_worker", resend.debitRef(), null);
-            } else if (resend != null && "DECLINED".equals(resend.status())) {
-                payments.applyBankResult(p.id(), BankOutcome.DECLINED, "retry_worker", resend.debitRef(), null);
-            } else {
-                payments.applyBankResult(p.id(), BankOutcome.NOT_FOUND, "retry_worker", null, null);
+        MDC.put("paymentId", p.id());
+        try {
+            PaymentService.BankStatusResponse statusResp = payments.callBankStatus(p.merchantId(), p.id());
+            if (statusResp == null) {
+                payments.applyBankResult(p.id(), BankOutcome.PROCESSING, "retry_worker", null, null);
+                log.info("action=worker_check_timeout merchantId={}", p.merchantId());
+                return;
             }
-            return;
+            if ("NOT_FOUND".equals(statusResp.outcome())) {
+                // Safe resend with exact same reference (bank enforces unique debit per reference)
+                PaymentService.BankDebitResponse resend = payments.callBankDebit(
+                    new PaymentService.BankDebitRequest(p.id(), p.amountPaise(), p.payerVpa(), p.merchantId(), false)
+                );
+                if (resend != null && "APPROVED".equals(resend.status())) {
+                    payments.applyBankResult(p.id(), BankOutcome.APPROVED, "retry_worker", resend.debitRef(), null);
+                } else if (resend != null && "DECLINED".equals(resend.status())) {
+                    payments.applyBankResult(p.id(), BankOutcome.DECLINED, "retry_worker", resend.debitRef(), null);
+                } else {
+                    payments.applyBankResult(p.id(), BankOutcome.NOT_FOUND, "retry_worker", null, null);
+                }
+                log.info("action=worker_resend_completed merchantId={} outcome={}",
+                    p.merchantId(), resend != null ? resend.status() : "TIMEOUT");
+                return;
+            }
+            BankOutcome outcome = "APPROVED".equals(statusResp.outcome()) ? BankOutcome.APPROVED
+                : "DECLINED".equals(statusResp.outcome()) ? BankOutcome.DECLINED
+                : BankOutcome.PROCESSING;
+            payments.applyBankResult(p.id(), outcome, "retry_worker", statusResp.debitRef(), null);
+            log.info("action=worker_check_completed merchantId={} outcome={}", p.merchantId(), outcome);
+        } finally {
+            MDC.remove("paymentId");
         }
-        BankOutcome outcome = "APPROVED".equals(statusResp.outcome()) ? BankOutcome.APPROVED
-            : "DECLINED".equals(statusResp.outcome()) ? BankOutcome.DECLINED
-            : BankOutcome.PROCESSING;
-        payments.applyBankResult(p.id(), outcome, "retry_worker", statusResp.debitRef(), null);
     }
 }

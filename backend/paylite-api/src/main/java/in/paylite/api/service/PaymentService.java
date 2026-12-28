@@ -9,6 +9,7 @@ import in.paylite.api.domain.Status;
 import in.paylite.api.security.SecurityUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.MediaType;
@@ -17,14 +18,17 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 @Service
@@ -66,6 +70,18 @@ public class PaymentService {
         String title,
         String detail,
         String badgeNote,
+        Instant at
+    ) {}
+
+    public record BankCallRow(
+        String id,
+        String paymentId,
+        String merchantId,
+        String kind,
+        Integer httpStatus,
+        String outcome,
+        String debitRef,
+        int durationMs,
         Instant at
     ) {}
 
@@ -245,20 +261,25 @@ public class PaymentService {
 
         // Step 3: Call the bank OUTSIDE any database transaction.
         if (movedToPending) {
-            BankDebitResponse bankResp = callBankDebit(new BankDebitRequest(
-                created.id(), created.amountPaise(), normVpa, merchantId, suppressAutoWebhook
-            ));
-            if (bankResp != null && "APPROVED".equals(bankResp.status())) {
-                applyBankResult(created.id(), BankOutcome.APPROVED, "bank_response", bankResp.debitRef(), null);
-            } else if (bankResp != null && "DECLINED".equals(bankResp.status())) {
-                applyBankResult(created.id(), BankOutcome.DECLINED, "bank_response", bankResp.debitRef(), null);
-            } else {
-                // Rule 7: Silence / timeout / lost is NEVER a failure.
-                applyBankResult(created.id(), BankOutcome.PROCESSING, "bank_response",
-                    bankResp != null ? bankResp.debitRef() : null, null);
+            MDC.put("paymentId", created.id());
+            try {
+                BankDebitResponse bankResp = callBankDebit(new BankDebitRequest(
+                    created.id(), created.amountPaise(), normVpa, merchantId, suppressAutoWebhook
+                ));
+                if (bankResp != null && "APPROVED".equals(bankResp.status())) {
+                    applyBankResult(created.id(), BankOutcome.APPROVED, "bank_response", bankResp.debitRef(), null);
+                } else if (bankResp != null && "DECLINED".equals(bankResp.status())) {
+                    applyBankResult(created.id(), BankOutcome.DECLINED, "bank_response", bankResp.debitRef(), null);
+                } else {
+                    // Rule 7: Silence / timeout / lost is NEVER a failure.
+                    applyBankResult(created.id(), BankOutcome.PROCESSING, "bank_response",
+                        bankResp != null ? bankResp.debitRef() : null, null);
+                }
+                log.info("merchantId={} payerVpa={} action=create_completed",
+                    merchantId, SecurityUtils.maskPayerVpa(normVpa));
+            } finally {
+                MDC.remove("paymentId");
             }
-            log.info("paymentId={} merchantId={} payerVpa={} action=create_completed",
-                created.id(), merchantId, SecurityUtils.maskPayerVpa(normVpa));
         }
 
         PaymentRow latest = findByIdInternal(created.id()).orElse(created);
@@ -403,29 +424,137 @@ public class PaymentService {
     }
 
     public BankDebitResponse callBankDebit(BankDebitRequest req) {
+        long startNs = System.nanoTime();
+        Integer httpStatus = null;
+        String outcome = "TIMEOUT";
+        String debitRef = null;
         try {
-            return bankClient.post()
+            var entity = bankClient.post()
                 .uri("/bank/debits")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(req)
                 .retrieve()
-                .body(BankDebitResponse.class);
+                .toEntity(BankDebitResponse.class);
+            httpStatus = entity.getStatusCode().value();
+            BankDebitResponse body = entity.getBody();
+            outcome = body != null && body.status() != null ? body.status() : "UNKNOWN";
+            debitRef = body != null ? body.debitRef() : null;
+            return body;
+        } catch (RestClientResponseException ex) {
+            httpStatus = ex.getStatusCode().value();
+            outcome = "HTTP_ERROR";
+            log.warn("paymentId={} action=bank_debit_http_error status={}", req.reference(), httpStatus);
+            return null;
         } catch (Exception ex) {
             log.warn("paymentId={} action=bank_debit_timeout error={}", req.reference(), ex.getClass().getSimpleName());
             return null;
+        } finally {
+            int durationMs = (int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
+            recordBankCall(req.reference(), req.merchantId(), "DEBIT", httpStatus, outcome, debitRef, durationMs);
         }
     }
 
-    public BankStatusResponse callBankStatus(String reference) {
+    public BankStatusResponse callBankStatus(String merchantId, String reference) {
+        long startNs = System.nanoTime();
+        Integer httpStatus = null;
+        String outcome = "TIMEOUT";
+        String debitRef = null;
         try {
-            return bankClient.get()
+            var entity = bankClient.get()
                 .uri("/bank/debits/{ref}", reference)
                 .retrieve()
-                .body(BankStatusResponse.class);
+                .toEntity(BankStatusResponse.class);
+            httpStatus = entity.getStatusCode().value();
+            BankStatusResponse body = entity.getBody();
+            outcome = body != null && body.outcome() != null ? body.outcome() : "UNKNOWN";
+            debitRef = body != null ? body.debitRef() : null;
+            return body;
+        } catch (RestClientResponseException ex) {
+            httpStatus = ex.getStatusCode().value();
+            outcome = "HTTP_ERROR";
+            log.warn("paymentId={} action=bank_status_http_error status={}", reference, httpStatus);
+            return null;
         } catch (Exception ex) {
             log.warn("paymentId={} action=bank_status_error error={}", reference, ex.getClass().getSimpleName());
             return null;
+        } finally {
+            int durationMs = (int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
+            recordBankCall(reference, merchantId, "STATUS_CHECK", httpStatus, outcome, debitRef, durationMs);
         }
+    }
+
+    private void recordBankCall(
+        String paymentId,
+        String merchantId,
+        String kind,
+        Integer httpStatus,
+        String outcome,
+        String debitRef,
+        int durationMs
+    ) {
+        try {
+            jdbc.sql("""
+                    INSERT INTO bank_calls (
+                        id, payment_id, merchant_id, kind, http_status, outcome, debit_ref, duration_ms, at
+                    ) VALUES (
+                        :id, :paymentId, :merchantId, :kind, :httpStatus, :outcome, :debitRef, :durationMs, :at
+                    )
+                    """)
+                .param("id", "bcl_" + SecurityUtils.randomHex(6))
+                .param("paymentId", paymentId)
+                .param("merchantId", merchantId)
+                .param("kind", kind)
+                .param("httpStatus", httpStatus)
+                .param("outcome", outcome)
+                .param("debitRef", debitRef)
+                .param("durationMs", durationMs)
+                .param("at", Timestamp.from(clock.instant()))
+                .update();
+        } catch (Exception ex) {
+            log.warn("paymentId={} action=bank_call_log_failed error={}", paymentId, ex.getClass().getSimpleName());
+        }
+    }
+
+    public List<BankCallRow> listBankCallsForMerchant(String merchantId, String paymentId) {
+        return jdbc.sql("""
+                SELECT id, payment_id, merchant_id, kind, http_status, outcome, debit_ref, duration_ms, at
+                FROM bank_calls
+                WHERE payment_id = :paymentId AND merchant_id = :merchantId
+                ORDER BY at ASC
+                """)
+            .param("paymentId", paymentId)
+            .param("merchantId", merchantId)
+            .query((rs, _i) -> {
+                int rawStatus = rs.getInt("http_status");
+                Integer httpStatus = rs.wasNull() ? null : rawStatus;
+                return new BankCallRow(
+                    rs.getString("id"),
+                    rs.getString("payment_id"),
+                    rs.getString("merchant_id"),
+                    rs.getString("kind"),
+                    httpStatus,
+                    rs.getString("outcome"),
+                    rs.getString("debit_ref"),
+                    rs.getInt("duration_ms"),
+                    rs.getTimestamp("at").toInstant()
+                );
+            })
+            .list();
+    }
+
+    public Map<String, Long> countDebitCallsByPaymentForMerchant(String merchantId) {
+        var counts = new java.util.HashMap<String, Long>();
+        jdbc.sql("""
+                SELECT payment_id, COUNT(*) AS cnt
+                FROM bank_calls
+                WHERE merchant_id = :merchantId AND kind = 'DEBIT'
+                GROUP BY payment_id
+                """)
+            .param("merchantId", merchantId)
+            .query((rs, _i) -> Map.entry(rs.getString("payment_id"), rs.getLong("cnt")))
+            .list()
+            .forEach(e -> counts.put(e.getKey(), e.getValue()));
+        return counts;
     }
 
     public Optional<PaymentRow> findByIdInternal(String paymentId) {
@@ -444,8 +573,18 @@ public class PaymentService {
     }
 
     public List<PaymentRow> listForMerchant(String merchantId, String statusFilter, String search) {
+        return listForMerchant(merchantId, statusFilter, search, null);
+    }
+
+    public List<PaymentRow> listForMerchant(String merchantId, String statusFilter, String search, String range) {
         String normStatus = statusFilter == null ? "ALL" : statusFilter.trim().toUpperCase();
         String normSearch = search == null ? "" : search.trim().toLowerCase();
+        String normRange = range == null ? "all" : range.trim().toLowerCase();
+        Instant cutoff = switch (normRange) {
+            case "today" -> clock.instant().minus(Duration.ofHours(24));
+            case "7d" -> clock.instant().minus(Duration.ofDays(7));
+            default -> null;
+        };
         return jdbc.sql("""
                 SELECT * FROM payments
                 WHERE merchant_id = :merchantId
@@ -460,11 +599,14 @@ public class PaymentService {
                       OR LOWER(id) LIKE '%' || :search || '%'
                       OR LOWER(payer_vpa) LIKE '%' || :search || '%'
                   )
+                  AND (:hasCutoff = FALSE OR created_at >= :cutoff)
                 ORDER BY created_at DESC
                 """)
             .param("merchantId", merchantId)
             .param("status", normStatus)
             .param("search", normSearch)
+            .param("hasCutoff", cutoff != null)
+            .param("cutoff", cutoff != null ? Timestamp.from(cutoff) : Timestamp.from(Instant.EPOCH))
             .query(PAYMENT_ROW_MAPPER)
             .list();
     }

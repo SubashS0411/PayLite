@@ -41,6 +41,7 @@ class PayLiteIntegrationTest {
     private static final ConcurrentHashMap<String, AtomicInteger> BANK_DEBIT_CALLS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> BANK_DEBITS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AtomicInteger> BANK_STATUS_CHECKS = new ConcurrentHashMap<>();
+    private static final Set<String> BANK_LOST_ONCE = ConcurrentHashMap.newKeySet();
     private static volatile CountDownLatch BANK_ENTERED_LATCH = new CountDownLatch(1);
     private static volatile CountDownLatch BANK_HOLD_LATCH = new CountDownLatch(1);
     private static volatile String HELD_REFERENCE = "";
@@ -86,10 +87,17 @@ class PayLiteIntegrationTest {
                     String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                     String ref = extractField(body, "reference");
                     String vpa = extractField(body, "payerVpa");
+                    if ("lost@paylite".equals(vpa) && BANK_LOST_ONCE.add(ref)) {
+                        sendJson(exchange, 200, "{\"status\":\"LOST\",\"debitRef\":null}");
+                        return;
+                    }
                     BANK_DEBIT_CALLS.computeIfAbsent(ref, _k -> new AtomicInteger()).incrementAndGet();
                     if ("silent@paylite".equals(vpa)) {
                         BANK_DEBITS.putIfAbsent(ref, "APPROVED");
                         sendJson(exchange, 200, "{\"status\":\"TIMED_OUT\",\"debitRef\":\"bnk_silent\"}");
+                    } else if ("repeat@paylite".equals(vpa)) {
+                        BANK_DEBITS.putIfAbsent(ref, "APPROVED");
+                        sendJson(exchange, 200, "{\"status\":\"TIMED_OUT\",\"debitRef\":\"bnk_repeat\"}");
                     } else if ("slow_race@paylite".equals(vpa)) {
                         BANK_DEBITS.putIfAbsent(ref, "APPROVED");
                         HELD_REFERENCE = ref;
@@ -114,6 +122,13 @@ class PayLiteIntegrationTest {
                     sendJson(exchange, 200, "{\"outcome\":\"" + outcome + "\",\"debitRef\":\"bnk_chk\"}");
                 }
             });
+            server.createContext("/bank/metrics/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                String ref = path.substring(path.lastIndexOf('/') + 1);
+                long reqs = BANK_DEBIT_CALLS.getOrDefault(ref, new AtomicInteger()).get();
+                long debits = "APPROVED".equals(BANK_DEBITS.get(ref)) ? 1L : 0L;
+                sendJson(exchange, 200, "{\"reference\":\"" + ref + "\",\"debitRequests\":" + reqs + ",\"debitsTaken\":" + debits + "}");
+            });
             server.start();
             return server;
         } catch (IOException ex) {
@@ -131,6 +146,7 @@ class PayLiteIntegrationTest {
         BANK_DEBIT_CALLS.clear();
         BANK_DEBITS.clear();
         BANK_STATUS_CHECKS.clear();
+        BANK_LOST_ONCE.clear();
         String suffix = SecurityUtils.randomHex(4);
         var created = console.createMerchant("Test Store " + suffix, "owner-" + suffix + "@paylite.test", "password123");
         @SuppressWarnings("unchecked")
@@ -440,6 +456,267 @@ class PayLiteIntegrationTest {
             pool.shutdownNow();
         }
         assertEquals(1, BANK_STATUS_CHECKS.getOrDefault(pid, new AtomicInteger()).get());
+    }
+
+    @Test
+    void step4TwoTabsOnOneCheckoutLinkCreateOnePaymentAndSafeRetry() throws Exception {
+        var sessionA = signupConsole("Checkout Merchant " + SecurityUtils.randomHex(3));
+        var createLinkResp = consolePost("/console/links", sessionA,
+            "{\"orderId\":\"ORD-LNK-1\",\"amountPaise\":49900,\"expiresHours\":24,\"note\":\"Test link\"}");
+        assertEquals(201, createLinkResp.statusCode());
+        assertTrue(createLinkResp.body().contains("\"state\":\"UNPAID\""));
+        assertTrue(createLinkResp.body().contains("\"url\":\"/checkout/lnk_"));
+        String token = extractField(createLinkResp.body(), "token");
+        assertTrue(token.length() >= 36, "Checkout token must be long and random");
+
+        // Decimal link amount rejected with 400 application/problem+json
+        var decA = consolePost("/console/links", sessionA,
+            "{\"orderId\":\"ORD-LNK-DEC1\",\"amountPaise\":100.5,\"expiresHours\":24}");
+        assertEquals(400, decA.statusCode());
+        assertTrue(decA.headers().firstValue("Content-Type").orElse("").contains("application/problem+json"));
+        var decB = consolePost("/console/links", sessionA,
+            "{\"orderId\":\"ORD-LNK-DEC2\",\"amountPaise\":100.0,\"expiresHours\":24}");
+        assertEquals(400, decB.statusCode());
+        assertTrue(decB.headers().firstValue("Content-Type").orElse("").contains("application/problem+json"));
+
+        // Two tabs hit POST /checkout/{token}/pay simultaneously
+        CountDownLatch gate = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            var f1 = pool.submit(() -> { gate.await(); return postRaw("/checkout/" + token + "/pay", "{\"payerVpa\":\"success@paylite\"}"); });
+            var f2 = pool.submit(() -> { gate.await(); return postRaw("/checkout/" + token + "/pay", "{\"payerVpa\":\"success@paylite\"}"); });
+            gate.countDown();
+            var r1 = f1.get(10, TimeUnit.SECONDS);
+            var r2 = f2.get(10, TimeUnit.SECONDS);
+            assertEquals(200, r1.statusCode());
+            assertEquals(200, r2.statusCode());
+
+            String pid1 = extractNestedPaymentId(r1.body());
+            String pid2 = extractNestedPaymentId(r2.body());
+            assertFalse(pid1.isBlank());
+            assertEquals(pid1, pid2, "Both tabs must return the same payment ID");
+            int replayedCount = (r1.body().contains("\"replayed\":true") ? 1 : 0)
+                + (r2.body().contains("\"replayed\":true") ? 1 : 0);
+            assertEquals(1, replayedCount, "Exactly one tab should be marked replayed");
+            assertEquals(1, BANK_DEBIT_CALLS.getOrDefault(pid1, new AtomicInteger()).get());
+            assertEquals("APPROVED", BANK_DEBITS.get(pid1));
+            long rowCount = jdbc.sql("SELECT COUNT(*) FROM payments WHERE order_id = 'ORD-LNK-1' AND merchant_id = :mid")
+                .param("mid", sessionA.merchantId()).query(Long.class).single();
+            assertEquals(1L, rowCount);
+
+            // Retry on SUCCEEDED link must NOT bump attemptNumber
+            var noRetryResp = postRaw("/checkout/" + token + "/retry", "{}");
+            assertEquals(200, noRetryResp.statusCode());
+            assertTrue(noRetryResp.body().contains("\"view\":"), "Retry response must wrap view");
+            assertTrue(noRetryResp.body().contains("\"attemptNumber\":1"));
+            assertTrue(noRetryResp.body().contains("\"state\":\"SUCCEEDED\""));
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // Declined link allows exactly ONE attempt increment even under concurrent retry calls
+        var decLinkResp = consolePost("/console/links", sessionA,
+            "{\"orderId\":\"ORD-LNK-FAIL\",\"amountPaise\":25000,\"expiresHours\":24,\"note\":\"Decline test\"}");
+        assertEquals(201, decLinkResp.statusCode());
+        String failToken = extractField(decLinkResp.body(), "token");
+        var payFailResp = postRaw("/checkout/" + failToken + "/pay", "{\"payerVpa\":\"decline@paylite\"}");
+        assertEquals(200, payFailResp.statusCode());
+        assertTrue(payFailResp.body().contains("\"state\":\"FAILED\""));
+
+        CountDownLatch rGate = new CountDownLatch(1);
+        ExecutorService rPool = Executors.newFixedThreadPool(2);
+        try {
+            var rf1 = rPool.submit(() -> { rGate.await(); return postRaw("/checkout/" + failToken + "/retry", "{}"); });
+            var rf2 = rPool.submit(() -> { rGate.await(); return postRaw("/checkout/" + failToken + "/retry", "{}"); });
+            rGate.countDown();
+            assertEquals(200, rf1.get(10, TimeUnit.SECONDS).statusCode());
+            assertEquals(200, rf2.get(10, TimeUnit.SECONDS).statusCode());
+        } finally {
+            rPool.shutdownNow();
+        }
+        int attempts = jdbc.sql("SELECT attempt_number FROM payment_links WHERE token = :t")
+            .param("t", failToken).query(Integer.class).single();
+        assertEquals(2, attempts, "Concurrent retries on a declined link must only bump attempt_number once");
+    }
+
+    @Test
+    void step4ConsoleIsolationShapesCsvRateLimitAndDemoProof() throws Exception {
+        var sessionA = signupConsole("Merchant A " + SecurityUtils.randomHex(3));
+        var sessionB = signupConsole("Merchant B " + SecurityUtils.randomHex(3));
+
+        // Merchant A creates API key, link, payment, bankCalls, and contradiction review case
+        var newKeyResp = consolePost("/console/api-keys", sessionA, "{}");
+        assertEquals(201, newKeyResp.statusCode());
+        String keyAId = extractField(newKeyResp.body(), "id");
+        String keyARaw = extractField(newKeyResp.body(), "rawKey");
+
+        var linkAResp = consolePost("/console/links", sessionA,
+            "{\"orderId\":\"ORD-ISO-LNK\",\"amountPaise\":49900,\"expiresHours\":24,\"note\":\"=SUM(1,1)\"}");
+        assertEquals(201, linkAResp.statusCode());
+        String linkAToken = extractField(linkAResp.body(), "token");
+
+        var payAResp = postPayment(keyARaw, "iso-idem-1",
+            "{\"amountPaise\":49900,\"currency\":\"INR\",\"orderId\":\"ORD-ISO-1\",\"payerVpa\":\"success@paylite\"}");
+        assertEquals(201, payAResp.statusCode());
+        String payAId = extractField(payAResp.body(), "id");
+
+        String whEventId = "evt_iso_" + SecurityUtils.randomHex(3);
+        String whBody = "{\"eventId\":\"" + whEventId + "\",\"reference\":\"" + payAId + "\",\"outcome\":\"DECLINED\",\"amountPaise\":49900,\"merchantId\":\"" + sessionA.merchantId() + "\"}";
+        String ts = String.valueOf(Instant.now().getEpochSecond());
+        String sig = SecurityUtils.hmacSha256Hex(ts + "." + whBody, WEBHOOK_SECRET);
+        assertEquals(200, postWebhook(ts, sig, whBody).statusCode());
+
+        // Merchant A detail includes bankCalls and camelCase webhooks
+        var detailA = consoleGet("/console/payments/" + payAId, sessionA);
+        assertEquals(200, detailA.statusCode());
+        assertTrue(detailA.body().contains("\"bankCalls\":["));
+        assertTrue(detailA.body().contains("\"kind\":\"DEBIT\""));
+        assertTrue(detailA.body().contains("\"signatureStatus\":\"VERIFIED\""));
+        assertTrue(detailA.body().contains("\"eventId\":\"" + whEventId + "\""));
+
+        // Overview shape includes charts & counts
+        var overviewA = consoleGet("/console/overview", sessionA);
+        assertEquals(200, overviewA.statusCode());
+        assertTrue(overviewA.body().contains("\"succeededTodayCount\":1"));
+        assertTrue(overviewA.body().contains("\"pendingOverFiveMinCount\":0"));
+        assertTrue(overviewA.body().contains("\"hourly\":["));
+        assertTrue(overviewA.body().contains("\"dailyTrend\":["));
+        assertTrue(overviewA.body().contains("\"attentionCases\":["));
+
+        // Review queue returns ReviewCase shape with firstMessage / secondMessage / actions
+        var rqA = consoleGet("/console/review-queue", sessionA);
+        assertEquals(200, rqA.statusCode());
+        assertTrue(rqA.body().contains("\"firstMessage\":{"));
+        assertTrue(rqA.body().contains("\"secondMessage\":{"));
+        assertTrue(rqA.body().contains("\"actions\":["));
+
+        // CSV export contains exact integer-derived rupees string
+        var csvA = consoleGet("/console/payments/export.csv?range=today", sessionA);
+        assertEquals(200, csvA.statusCode());
+        assertTrue(csvA.headers().firstValue("Content-Type").orElse("").contains("text/csv"));
+        assertTrue(csvA.body().contains("Payment ID,Order ID,Idempotency Key"));
+        assertTrue(csvA.body().contains("499.00"));
+
+        // Merchant B CANNOT read, list, export, revoke, or close any of Merchant A's records
+        assertEquals(404, consoleGet("/console/payments/" + payAId, sessionB).statusCode());
+        assertEquals(404, consolePost("/console/payments/" + payAId + "/check-status", sessionB, "{}").statusCode());
+        assertFalse(consoleGet("/console/payments", sessionB).body().contains(payAId));
+        assertFalse(consoleGet("/console/payments/export.csv", sessionB).body().contains(payAId));
+        assertFalse(consoleGet("/console/links", sessionB).body().contains(linkAToken));
+        assertFalse(consoleGet("/console/webhooks", sessionB).body().contains(whEventId));
+        assertFalse(consoleGet("/console/review-queue", sessionB).body().contains(payAId));
+        assertEquals(404, consolePost("/console/review-queue/" + payAId + "/close", sessionB, "{\"note\":\"Sneaky close\"}").statusCode());
+        assertTrue(payments.findForMerchant(sessionA.merchantId(), payAId).orElseThrow().needsReview());
+        assertEquals(404, consoleDelete("/console/api-keys/" + keyAId, sessionB).statusCode());
+
+        // Merchant A can close its own review case and revoke its own key
+        var closeA = consolePost("/console/review-queue/" + payAId + "/close", sessionA, "{\"note\":\"Bank confirmed\"}");
+        assertEquals(200, closeA.statusCode());
+        assertTrue(closeA.body().contains("\"payment\":{"));
+        assertTrue(closeA.body().contains("\"resolvedActions\":["));
+        assertFalse(payments.findForMerchant(sessionA.merchantId(), payAId).orElseThrow().needsReview());
+
+        var revokeA = consoleDelete("/console/api-keys/" + keyAId, sessionA);
+        assertEquals(200, revokeA.statusCode());
+        assertTrue(revokeA.body().contains("\"key\":{"));
+        assertTrue(revokeA.body().contains("\"revokedAt\":\""));
+
+        // Per-API-key rate limit allows burst of 200 without 429
+        var burstKeyResp = consolePost("/console/api-keys", sessionA, "{}");
+        String burstRawKey = extractField(burstKeyResp.body(), "rawKey");
+        AtomicInteger rateLimited = new AtomicInteger();
+        ExecutorService rlPool = Executors.newFixedThreadPool(20);
+        try {
+            List<Future<?>> fs = new ArrayList<>();
+            for (int i = 0; i < 200; i++) {
+                final int idx = i;
+                fs.add(rlPool.submit(() -> {
+                    var resp = postPayment(burstRawKey, "rl-idem-" + idx,
+                        "{\"amountPaise\":1000,\"currency\":\"INR\",\"orderId\":\"ORD-RL-" + idx + "\",\"payerVpa\":\"success@paylite\"}");
+                    if (resp.statusCode() == 429) rateLimited.incrementAndGet();
+                    return null;
+                }));
+            }
+            for (var f : fs) f.get(15, TimeUnit.SECONDS);
+        } finally {
+            rlPool.shutdownNow();
+        }
+        assertEquals(0, rateLimited.get(), "Burst of 200 requests must not trigger 429");
+
+        // Demo Proof Lab runs all 5 scenarios and reuses 1 internal key row
+        for (String scenario : List.of("burst_100", "silent_bank", "lost_request", "repeat_webhook", "flip_contradiction")) {
+            var proofResp = consolePost("/demo/proof/" + scenario, sessionA, "{}");
+            assertEquals(200, proofResp.statusCode(), "Expected 200 for demo scenario " + scenario + ": " + proofResp.body());
+            assertTrue(proofResp.body().contains("\"passed\":true"), "Expected passed=true for " + scenario + ": " + proofResp.body());
+            assertTrue(proofResp.body().contains("\"eventLog\":["));
+        }
+        long proofKeysCount = jdbc.sql("SELECT COUNT(*) FROM api_keys WHERE merchant_id = :mid AND id LIKE 'key_proof_%'")
+            .param("mid", sessionA.merchantId()).query(Long.class).single();
+        assertEquals(1L, proofKeysCount, "Demo Proof Lab must reuse one internal API key per merchant");
+
+        // Demo bad-signature test and health endpoints
+        var badSigResp = consolePost("/demo/webhooks/bad-signature-test", sessionA, "{}");
+        assertEquals(200, badSigResp.statusCode());
+        assertTrue(badSigResp.body().contains("\"rejectedStatus\":401"));
+        assertEquals(200, getRaw("/health").statusCode());
+        assertEquals(200, getRaw("/actuator/health").statusCode());
+    }
+
+    private record ConsoleSession(String merchantId, String cookie, String csrf) {}
+
+    private ConsoleSession signupConsole(String businessName) throws Exception {
+        String email = "owner-" + SecurityUtils.randomHex(4) + "@paylite.test";
+        var resp = postRaw("/console/signup",
+            "{\"businessName\":\"" + businessName + "\",\"email\":\"" + email + "\",\"password\":\"password123\"}");
+        assertEquals(201, resp.statusCode(), resp.body());
+        String setCookie = resp.headers().firstValue("Set-Cookie").orElseThrow();
+        String cookiePair = setCookie.split(";")[0];
+        String mid = extractField(resp.body(), "id");
+        String csrf = extractField(resp.body(), "csrfToken");
+        return new ConsoleSession(mid, cookiePair, csrf);
+    }
+
+    private HttpResponse<String> consoleGet(String path, ConsoleSession s) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .header("Cookie", s.cookie())
+            .GET().build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> consolePost(String path, ConsoleSession s, String json) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .header("Content-Type", "application/json")
+            .header("Cookie", s.cookie())
+            .header("X-CSRF-Token", s.csrf())
+            .POST(HttpRequest.BodyPublishers.ofString(json)).build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> consoleDelete(String path, ConsoleSession s) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .header("Cookie", s.cookie())
+            .header("X-CSRF-Token", s.csrf())
+            .DELETE().build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> postRaw(String path, String json) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(json)).build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> getRaw(String path) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .GET().build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String extractNestedPaymentId(String json) {
+        int idx = json.indexOf("\"payment\":{");
+        if (idx < 0) return "";
+        return extractField(json.substring(idx), "id");
     }
 
     private HttpResponse<String> postPayment(String key, String idemKey, String json) throws Exception {
