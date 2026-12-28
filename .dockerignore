@@ -4,4 +4,6 @@ dist
 .paylite-data
 *.log
 .env
+.env.*
+!.env.example
 backend/*/target
