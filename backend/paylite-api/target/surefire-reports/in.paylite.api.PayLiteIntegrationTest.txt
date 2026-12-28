@@ -1,4 +1,4 @@
 -------------------------------------------------------------------------------
 Test set: in.paylite.api.PayLiteIntegrationTest
 -------------------------------------------------------------------------------
-Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 27.55 s -- in in.paylite.api.PayLiteIntegrationTest
+Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 41.34 s -- in in.paylite.api.PayLiteIntegrationTest
