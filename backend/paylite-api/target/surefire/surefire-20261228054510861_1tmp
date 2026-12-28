@@ -1,5 +1,5 @@
 #surefire
-#Mon Dec 28 05:44:21 UTC 2026
+#Mon Dec 28 05:45:10 UTC 2026
 classPathUrl.101=/root/.m2/repository/org/objenesis/objenesis/3.3/objenesis-3.3.jar
 includes1=PayLiteIntegrationTest\#t1HundredIdenticalRequestsGiveOnePaymentOneBankCallOneDebit+t2T3T11T12ContractChecks
 classPathUrl.102=/root/.m2/repository/org/mockito/mockito-junit-jupiter/5.24.0/mockito-junit-jupiter-5.24.0.jar
@@ -112,7 +112,7 @@ classPathUrl.18=/root/.m2/repository/org/apache/tomcat/embed/tomcat-embed-websoc
 classPathUrl.19=/root/.m2/repository/org/springframework/boot/spring-boot-tomcat/4.2.1/spring-boot-tomcat-4.2.1.jar
 useUnlimitedThreads=false
 stackTraceMaxFrames=15
-pluginPid=1866
+pluginPid=2468
 shutdown=EXIT
 classPathUrl.4=/root/.m2/repository/org/springframework/boot/spring-boot-starter-logging/4.2.1/spring-boot-starter-logging-4.2.1.jar
 classPathUrl.123=/root/.m2/repository/org/testcontainers/testcontainers-jdbc/2.0.5/testcontainers-jdbc-2.0.5.jar
