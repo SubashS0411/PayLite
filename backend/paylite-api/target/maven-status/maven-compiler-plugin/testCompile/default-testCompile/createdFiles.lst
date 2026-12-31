@@ -1,2 +1,4 @@
-in/paylite/api/PaymentStateMachineTest.class
-in/paylite/api/PayLiteIntegrationTest.class
+in\paylite\api\PayLiteIntegrationTest$ConsoleSession.class
+in\paylite\api\PayLiteIntegrationTest.class
+in\paylite\api\PaymentStateMachineTest.class
+in\paylite\api\ProdProfileIntegrationTest.class
